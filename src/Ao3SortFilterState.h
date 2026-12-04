@@ -30,6 +30,11 @@ struct SortFilterState {
     uint8_t  publicationMask = 0;   // bit 0 WIP, bit 1 Completed in AO3
     CombineMode combine = CombineMode::ALL;
     char     textQuery[32] = {};
+    // Compatibility fields required by Ao3FilterPanel (advanced search UI).
+    // query / searchIn are the panel's search text and scope; explicitFilter is the rating toggle.
+    char     query[32] = {};
+    uint8_t  searchIn = 0;
+    uint8_t  explicitFilter = 0;
 };
 
 inline bool filterFieldsDiffer(const SortFilterState& a, const SortFilterState& b) {
@@ -37,5 +42,7 @@ inline bool filterFieldsDiffer(const SortFilterState& a, const SortFilterState& 
            a.relationshipNoneOnly != b.relationshipNoneOnly || a.titleInitials != b.titleInitials ||
            a.authorInitials != b.authorInitials || a.statusMask != b.statusMask ||
            a.publicationMask != b.publicationMask || a.combine != b.combine ||
-           strcmp(a.textQuery, b.textQuery) != 0;
+           strcmp(a.textQuery, b.textQuery) != 0 ||
+           strcmp(a.query, b.query) != 0 || a.searchIn != b.searchIn ||
+           a.explicitFilter != b.explicitFilter;
 }

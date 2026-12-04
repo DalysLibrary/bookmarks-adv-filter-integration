@@ -31,9 +31,14 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Install PlatformIO
-        run: pip install platformio
+      name: Constrain PlatformIO versions
+  run: |
+    printf 'platformio==6.1.19\npioarduino==6.1.19\n' > "$RUNNER_TEMP/pio-constraints.txt"
+    echo "PIP_CONSTRAINT=$RUNNER_TEMP/pio-constraints.txt" >> "$GITHUB_ENV"
+    echo "UV_CONSTRAINT=$RUNNER_TEMP/pio-constraints.txt" >> "$GITHUB_ENV"
 
+- name: Install PlatformIO
+  run: pip install "platformio==6.1.19"
       - name: Build firmware
         run: pio run -e ${{ matrix.env }}
 

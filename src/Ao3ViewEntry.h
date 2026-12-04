@@ -20,10 +20,12 @@ inline uint32_t fnv1a(const char* str) {
  * @brief In-RAM sort/filter key struct — one per live book, loaded sequentially
  *        from ao3_library_index.bin at library startup.
  *
- * 47 bytes packed (pragma pack 1).
- * 47 × 1000 books = 47 KB peak RAM.
+ * 49 bytes packed (pragma pack 1).
+ * The user's PSRAM enhancement permits 49 × 2500 = 122.5 KB for the main
+ * AO3 Library. Non-PSRAM main-library builds and the official Bookmarks
+ * Library each retain their independent 1000-book cap (49 KB per view).
  *
- * filterBits: bits 0-2 reading status, bit 3 reserved, bit 4 AO3-completed.
+ * filterBits: bits 0-2 reading status and bit 3 AO3-completed.
  */
 #pragma pack(push, 1)
 struct ViewEntry {
@@ -40,6 +42,8 @@ struct ViewEntry {
     uint8_t  filterBits;
 };
 #pragma pack(pop)
+
+static_assert(sizeof(ViewEntry) == 49, "ViewEntry must remain a compact 49-byte key");
 
 /**
  * @brief Build a ViewEntry from a CompactIndexRecord at a known byte offset.

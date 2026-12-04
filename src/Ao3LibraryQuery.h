@@ -6,8 +6,10 @@
 
 #include "Ao3CompactIndexRecord.h"
 
-// Index flags. Bits 0-1 retain their 1.6.1 beta meanings. Bit 2 is reserved.
-// Bit 3 records AO3 publication completeness; bits 4-6 hold BookStatus 0-5.
+// Index flags. Bit 0 and bit 1 are the existing tombstone and finished marks.
+// Bit 2 is deliberately unused.
+// Bit 3 caches AO3 publication completion and bits 4-6 hold BookStatus 0-5.
+// Bit 7 remains unused.
 constexpr uint8_t kIndexTombstone = 0x01;
 constexpr uint8_t kIndexFinished = 0x02;
 constexpr uint8_t kIndexMetaCompleted = 0x08;
@@ -22,9 +24,9 @@ inline uint8_t statusFromIndexFlags(uint8_t flags) {
   return static_cast<uint8_t>((flags & kIndexStatusMask) >> kIndexStatusShift);
 }
 
-// ViewEntry::filterBits. Bit 3 is reserved.
+// ViewEntry::filterBits
 constexpr uint8_t kFilterStatusMask = 0x07;
-constexpr uint8_t kFilterMetaCompleted = 0x10;
+constexpr uint8_t kFilterMetaCompleted = 0x08;
 
 // Initial-key bitmask: bits 0-9 digits, 10-35 letters, 36 = '&' (anything else).
 constexpr int kInitialOtherBit = 36;

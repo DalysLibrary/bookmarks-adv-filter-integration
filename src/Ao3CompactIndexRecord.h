@@ -13,21 +13,23 @@ struct CompactIndexRecord {
     char     relationship1[32]; // primary pairing — scraped from epub HTML
     char     relationship2[32]; // secondary pairing — scraped from epub HTML
     uint32_t cacheHash;         // uint32_t cast of std::hash<std::string>{}(epubPath)
-    uint8_t  flags;             // bitmask: see AO3_FLAG_* constants below
+    uint8_t  flags;             // bit 0 = tombstone (deleted)
 };
 #pragma pack(pop)
 
 // Exactly 239 bytes on disk
 static_assert(sizeof(CompactIndexRecord) == 239, "CompactIndexRecord must be exactly 239 bytes");
 
-constexpr uint8_t AO3_FLAG_TOMBSTONE = 0x01;  // bit 0: deleted
-constexpr uint8_t AO3_FLAG_FINISHED  = 0x02;  // bit 1: marked finished by user
-constexpr uint8_t AO3_FLAG_EXPLICIT  = 0x04;  // bit 2: rating == 'E'
-constexpr uint8_t AO3_FLAG_COMPLETED = 0x08;  // bit 3: work is complete
-constexpr uint8_t AO3_FLAG_ONESHOT   = 0x10;  // bit 4: complete && chapterCount == 1
-constexpr uint8_t AO3_FLAG_HAS_META  = 0x20;  // bit 5: bits 2..4 populated
-
+// User enhancement from DalysLibrary/aveso3-test: the MAIN AO3 Library may
+// hold 2500 books only on PSRAM boards (X4 Pro and other ESP32-S3 builds).
+// Non-PSRAM ESP32-C3 builds retain the original 1000-book main-library cap.
+#if defined(BOARD_HAS_PSRAM)
+constexpr uint16_t MAX_LIBRARY_BOOKS = 2500;
+#else
 constexpr uint16_t MAX_LIBRARY_BOOKS = 1000;
+#endif
+// Official AvesO3 1.6.1 Bookmarks Library: independent, unchanged 1000-book cap.
+constexpr uint16_t MAX_BOOKMARK_BOOKS = 1000;
 constexpr uint32_t INDEX_HEADER_SIZE = 12;
 
 inline uint32_t offsetOf(uint16_t i) {

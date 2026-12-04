@@ -4,11 +4,13 @@
 #include <vector>
 
 #include "../Activity.h"
+#include "../ActivityManager.h"
 #include "../../Ao3LibraryMetadata.h"
 #include "../../BookStatus.h"
 #include "../../Ao3ViewEntry.h"
 #include "../../Ao3SortFilterState.h"
 #include "../../util/ButtonNavigator.h"
+#include "../../util/PsramAllocator.h"
 #include "Ao3LibrarySettingsActivity.h"
 
 #include "../../components/UiAppHost.h"
@@ -35,10 +37,17 @@ inline FilterHashes computeFilterHashes(const SortFilterState& state) {
 class Ao3LibraryActivity final : public Activity, private UiAppHost {
  public:
   explicit Ao3LibraryActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
-                              size_t initialSelectorIndex = 0)
+                              size_t initialSelectorIndex, Ao3LibraryMode mode)
       : Activity("Ao3Library", renderer, mappedInput),
         UiAppHost(renderer),
-        initialSelectorIndex_(initialSelectorIndex) {}
+        initialSelectorIndex_(initialSelectorIndex),
+        libraryMode_(mode) {}
+
+  // Kept for callers outside ActivityManager; zero is the official main mode.
+  explicit Ao3LibraryActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
+                              size_t initialSelectorIndex = 0)
+      : Ao3LibraryActivity(renderer, mappedInput, initialSelectorIndex,
+                           static_cast<Ao3LibraryMode>(0)) {}
 
   void onEnter() override;
   void loop() override;
@@ -64,7 +73,7 @@ class Ao3LibraryActivity final : public Activity, private UiAppHost {
     MANAGE_PANEL
   };
 
-  std::vector<ViewEntry> viewEntries;
+  std::vector<ViewEntry, PsramAllocator<ViewEntry>> viewEntries;
   size_t     selectorIndex = 0;
   IndexState indexState    = IndexState::UNKNOWN;
   ScreenState screenState  = ScreenState::LIBRARY;
@@ -124,6 +133,7 @@ class Ao3LibraryActivity final : public Activity, private UiAppHost {
   bool skipNextBackRelease = false;
   bool autoIndexOnOpen_ = false;
   bool autoIndexLaunched_ = false;
+  Ao3LibraryMode libraryMode_;
 
   // FUI Trampolines and Picker Methods
   void launchPicker(ScreenState newState, int targetSelectedIndex);
@@ -134,6 +144,9 @@ class Ao3LibraryActivity final : public Activity, private UiAppHost {
 
   // Original Helper Methods
   void loadViewEntries();
+  bool isBookmarksLibrary() const;
+  const char* activeIndexPath() const;
+  uint16_t activeLibraryCapacity() const;
   void loadPageCache(int page);
   BookStatus getBookStatus(uint32_t cacheHash);
 

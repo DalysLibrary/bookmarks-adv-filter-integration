@@ -15,6 +15,13 @@
 
 namespace {
 
+uint16_t indexCapacity(const char* indexPath) {
+  const char* bookmarkIndex = Ao3Paths::indexPathFor(Ao3Paths::BOOKMARKS_PREFIX);
+  return indexPath && bookmarkIndex && strcmp(indexPath, bookmarkIndex) == 0
+             ? MAX_BOOKMARK_BOOKS
+             : MAX_LIBRARY_BOOKS;
+}
+
 /**
  * @brief Internal stream consumer that parses AO3 metadata on the fly.
  * Uses fixed-size buffers to avoid heap fragmentation during heavy indexing.
@@ -800,7 +807,7 @@ bool Ao3Librarian::scrape(const Epub& epub, bool force) {
                          std::hash<std::string>{}(epub.getPath()));
     if (meta->isCompleted) rec.flags |= kIndexMetaCompleted;
 
-    if (!writeIndexRecord(rec)) {
+    if (!writeIndexRecord(rec, Ao3Paths::indexPathFor(epub.getPath()))) {
         return false;
     }
     appendTagSearch(rec.cacheHash, meta->tags);
@@ -970,7 +977,11 @@ bool Ao3Librarian::hasAnyAo3Fics() {
 }
 
 bool Ao3Librarian::writeIndexRecord(const CompactIndexRecord& rec) {
-    const char* indexPath = "/.crosspoint/ao3_library_index.bin";
+    return writeIndexRecord(rec, "/.crosspoint/ao3_library_index.bin");
+}
+
+bool Ao3Librarian::writeIndexRecord(const CompactIndexRecord& rec, const char* indexPath) {
+    if (!indexPath || indexPath[0] == '\0') return false;
 
     // --- Validate existing file ---
     bool needsCreate = false;
@@ -987,7 +998,7 @@ bool Ao3Librarian::writeIndexRecord(const CompactIndexRecord& rec) {
                           check.read((uint8_t*)&recordCountCheck, 2) == 2;
             check.close();
             if (!readOk || memcmp(magic, "AO3X", 4) != 0 || version != 1 ||
-                recordCountCheck > MAX_LIBRARY_BOOKS) {
+                recordCountCheck > indexCapacity(indexPath)) {
                 Storage.remove(indexPath);
                 needsCreate = true;
             }
@@ -1065,7 +1076,7 @@ bool Ao3Librarian::writeIndexRecord(const CompactIndexRecord& rec) {
         f.seek(offsetOf(freeSlot));
         f.write((uint8_t*)&recToWrite, sizeof(recToWrite));
     } else {
-        if (liveCount >= MAX_LIBRARY_BOOKS) {
+        if (liveCount >= indexCapacity(indexPath)) {
             f.close();
             return false;
         }
@@ -1083,8 +1094,70 @@ bool Ao3Librarian::writeIndexRecord(const CompactIndexRecord& rec) {
     return true;
 }
 
+bool Ao3Librarian::readRecord(const std::string& epubPath, CompactIndexRecord& out) {
+    const char* indexPath = Ao3Paths::indexPathFor(epubPath);
+    if (!indexPath || !Storage.exists(indexPath)) return false;
+
+    HalFile f;
+    if (!Storage.openFileForRead("AO3L", indexPath, f)) return false;
+    char magic[4];
+    uint8_t version = 0;
+    uint16_t recordCount = 0;
+    const bool headerOk = f.read(magic, 4) == 4 && f.read(&version, 1) == 1 &&
+                          f.read(reinterpret_cast<uint8_t*>(&recordCount), 2) == 2 &&
+                          memcmp(magic, "AO3X", 4) == 0 && version == 1 &&
+                          recordCount <= indexCapacity(indexPath);
+    if (!headerOk) {
+        f.close();
+        return false;
+    }
+
+    const uint32_t targetHash = static_cast<uint32_t>(std::hash<std::string>{}(epubPath));
+    f.seek(INDEX_HEADER_SIZE);
+    CompactIndexRecord rec;
+    for (uint16_t i = 0; i < recordCount; ++i) {
+        if (f.read(reinterpret_cast<uint8_t*>(&rec), sizeof(rec)) != sizeof(rec)) break;
+        if (!(rec.flags & kIndexTombstone) && rec.cacheHash == targetHash) {
+            out = rec;
+            f.close();
+            return true;
+        }
+    }
+    f.close();
+    return false;
+}
+
+bool Ao3Librarian::hasRoom(const char* indexPath) {
+    if (!indexPath || indexPath[0] == '\0' || !Storage.exists(indexPath)) return true;
+    HalFile f;
+    if (!Storage.openFileForRead("AO3L", indexPath, f)) return false;
+    char magic[4];
+    uint8_t version = 0;
+    uint16_t recordCount = 0;
+    const bool headerOk = f.read(magic, 4) == 4 && f.read(&version, 1) == 1 &&
+                          f.read(reinterpret_cast<uint8_t*>(&recordCount), 2) == 2 &&
+                          memcmp(magic, "AO3X", 4) == 0 && version == 1 &&
+                          recordCount <= indexCapacity(indexPath);
+    if (!headerOk) {
+        f.close();
+        return false;
+    }
+    f.seek(INDEX_HEADER_SIZE);
+    uint16_t liveCount = 0;
+    CompactIndexRecord rec;
+    for (uint16_t i = 0; i < recordCount; ++i) {
+        if (f.read(reinterpret_cast<uint8_t*>(&rec), sizeof(rec)) != sizeof(rec)) {
+            f.close();
+            return false;
+        }
+        if (!(rec.flags & kIndexTombstone)) ++liveCount;
+    }
+    f.close();
+    return liveCount < indexCapacity(indexPath);
+}
+
 bool Ao3Librarian::tombstoneRecord(const std::string& epubPath) {
-    const char* indexPath = "/.crosspoint/ao3_library_index.bin";
+    const char* indexPath = Ao3Paths::indexPathFor(epubPath);
     if (!Storage.exists(indexPath)) return false;
 
     HalFile f = Storage.open(indexPath, O_RDWR);
@@ -1123,7 +1196,7 @@ bool Ao3Librarian::tombstoneRecord(const std::string& epubPath) {
 }
 
 bool Ao3Librarian::setRecordFinished(const std::string& epubPath, bool finished) {
-    const char* indexPath = "/.crosspoint/ao3_library_index.bin";
+    const char* indexPath = Ao3Paths::indexPathFor(epubPath);
     if (!Storage.exists(indexPath)) return false;
 
     HalFile f = Storage.open(indexPath, O_RDWR);
@@ -1166,7 +1239,7 @@ bool Ao3Librarian::setRecordFinished(const std::string& epubPath, bool finished)
 }
 
 bool Ao3Librarian::setRecordFlag(const std::string& epubPath, uint8_t bit, bool on) {
-    const char* indexPath = "/.crosspoint/ao3_library_index.bin";
+    const char* indexPath = Ao3Paths::indexPathFor(epubPath);
     if (!Storage.exists(indexPath)) return false;
 
     HalFile f = Storage.open(indexPath, O_RDWR);
@@ -1207,7 +1280,7 @@ bool Ao3Librarian::setRecordFlag(const std::string& epubPath, uint8_t bit, bool 
 
 bool Ao3Librarian::setRecordStatus(const std::string& epubPath, uint8_t status) {
     if (status > 5) status = 0;
-    const char* indexPath = "/.crosspoint/ao3_library_index.bin";
+    const char* indexPath = Ao3Paths::indexPathFor(epubPath);
     if (!Storage.exists(indexPath)) return false;
 
     HalFile f = Storage.open(indexPath, O_RDWR);
@@ -1249,7 +1322,7 @@ bool Ao3Librarian::setRecordStatus(const std::string& epubPath, uint8_t status) 
 }
 
 int Ao3Librarian::getRecordFlags(const std::string& epubPath) {
-    const char* indexPath = "/.crosspoint/ao3_library_index.bin";
+    const char* indexPath = Ao3Paths::indexPathFor(epubPath);
     if (!Storage.exists(indexPath)) return -1;
 
     HalFile f = Storage.open(indexPath, O_RDONLY);
@@ -1282,7 +1355,11 @@ int Ao3Librarian::getRecordFlags(const std::string& epubPath) {
 }
 
 int Ao3Librarian::sanitizeIndex() {
-    const char* indexPath = "/.crosspoint/ao3_library_index.bin";
+    return sanitizeIndex("/.crosspoint/ao3_library_index.bin");
+}
+
+int Ao3Librarian::sanitizeIndex(const char* indexPath) {
+    if (!indexPath || indexPath[0] == '\0') return -1;
     if (!Storage.exists(indexPath)) return 0;
 
     HalFile f = Storage.open(indexPath, O_RDWR);
@@ -1296,7 +1373,7 @@ int Ao3Librarian::sanitizeIndex() {
                   f.read((uint8_t*)&recordCount, 2) == 2;
 
     if (!readOk || memcmp(magic, "AO3X", 4) != 0 || version != 1 ||
-        recordCount > MAX_LIBRARY_BOOKS) {
+        recordCount > indexCapacity(indexPath)) {
         f.close();
         return -1;
     }
@@ -1452,9 +1529,9 @@ void Ao3Librarian::appendTagSearch(uint32_t hash, const char tags[4][16]) {
 }
 
 bool Ao3Librarian::rebuildTagSearch() {
-    const char* indexPath = "/.crosspoint/ao3_library_index.bin";
     std::vector<uint32_t> live;
-    if (Storage.exists(indexPath)) {
+    const auto collectLive = [&](const char* indexPath) -> bool {
+        if (!indexPath || !Storage.exists(indexPath)) return true;
         HalFile in;
         if (!Storage.openFileForRead("AO3L", indexPath, in)) return false;
         char magic[4];
@@ -1462,12 +1539,13 @@ bool Ao3Librarian::rebuildTagSearch() {
         uint16_t recordCount;
         const bool readOk = in.read(magic, 4) == 4 && in.read(&version, 1) == 1 &&
                             in.read(reinterpret_cast<uint8_t*>(&recordCount), 2) == 2;
-        if (!readOk || memcmp(magic, "AO3X", 4) != 0 || version != 1 || recordCount > MAX_LIBRARY_BOOKS) {
+        if (!readOk || memcmp(magic, "AO3X", 4) != 0 || version != 1 ||
+            recordCount > indexCapacity(indexPath)) {
             in.close();
             return false;
         }
         in.seek(INDEX_HEADER_SIZE);
-        live.reserve(recordCount);
+        live.reserve(live.size() + recordCount);
         CompactIndexRecord rec;
         for (uint16_t i = 0; i < recordCount; i++) {
             if (in.read(reinterpret_cast<uint8_t*>(&rec), sizeof(rec)) != sizeof(rec)) break;
@@ -1475,7 +1553,13 @@ bool Ao3Librarian::rebuildTagSearch() {
             live.push_back(rec.cacheHash);
         }
         in.close();
-    }
+        return true;
+    };
+
+    if (!collectLive("/.crosspoint/ao3_library_index.bin")) return false;
+    // The official 1.6.1 Bookmarks Library owns a second binary index. Derive
+    // its path through the official router rather than duplicating its name.
+    if (!collectLive(Ao3Paths::indexPathFor(Ao3Paths::BOOKMARKS_PREFIX))) return false;
     std::sort(live.begin(), live.end());
     live.erase(std::unique(live.begin(), live.end()), live.end());
 

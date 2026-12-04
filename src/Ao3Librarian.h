@@ -57,9 +57,18 @@ class Ao3Librarian {
   static char mapWarning(const char* warningStr);
 
   /**
-   * @brief Writes a compact record into the unified index file.
+   * @brief Writes a compact record into the main AO3 index.
    */
   static bool writeIndexRecord(const CompactIndexRecord& rec);
+
+  /** Writes a compact record to an explicitly selected library index. */
+  static bool writeIndexRecord(const CompactIndexRecord& rec, const char* indexPath);
+
+  /** Reads the live record for a path from the index selected by Ao3Paths. */
+  static bool readRecord(const std::string& epubPath, CompactIndexRecord& rec);
+
+  /** True when the selected index can accept another live record. */
+  static bool hasRoom(const char* indexPath);
 
   // /.crosspoint/ao3_tag_text.tsv — the same file the computer indexer writes.
   // One line: 8 hex digits, the book path, then the tag text.
@@ -84,6 +93,7 @@ class Ao3Librarian {
    * @return Number of records tombstoned, or -1 on index open failure.
    */
   static int sanitizeIndex();
+  static int sanitizeIndex(const char* indexPath);
 
  private:
   /**

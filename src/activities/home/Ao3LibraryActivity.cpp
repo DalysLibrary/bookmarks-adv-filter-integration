@@ -1,5 +1,6 @@
 #include <functional>
 #include "Ao3LibraryActivity.h"
+#include "../Ao3ArchiveHelper.h"
 #include "../../Ao3TagMergeStore.h"
 #include "../../Ao3Librarian.h"
 #include <Epub.h>
@@ -13,6 +14,7 @@
 #include <new>
 #include <cstdlib>
 #include <ArduinoJson.h>
+#include <Logging.h>
 #include "BookActionActivity.h"
 #include "Ao3IndexActivity.h"
 #include "Ao3LibrarySettingsActivity.h"
@@ -137,6 +139,22 @@ void highlightRow(GfxRenderer& renderer, int x, int y, int w, int h) {
 // Initialize static member to false on startup
 bool Ao3LibraryActivity::pendingTransferScan = false;
 
+bool Ao3LibraryActivity::isBookmarksLibrary() const {
+  // The official mode enum uses its zero value for the main AO3 library and
+  // its non-zero value for the Bookmarks Library.
+  return static_cast<int>(libraryMode_) != 0;
+}
+
+const char* Ao3LibraryActivity::activeIndexPath() const {
+  return isBookmarksLibrary()
+             ? Ao3Paths::indexPathFor(Ao3Paths::BOOKMARKS_PREFIX)
+             : "/.crosspoint/ao3_library_index.bin";
+}
+
+uint16_t Ao3LibraryActivity::activeLibraryCapacity() const {
+  return isBookmarksLibrary() ? MAX_BOOKMARK_BOOKS : MAX_LIBRARY_BOOKS;
+}
+
 void Ao3LibraryActivity::onEnter() {
   buttonNavigator.setMappedInputManager(mappedInput);
   indexState = IndexState::UNKNOWN;
@@ -148,12 +166,18 @@ void Ao3LibraryActivity::onEnter() {
   skipNextBackRelease = mappedInput.isPressed(MappedInputManager::Button::Back);
   autoIndexLaunched_ = false;
 
-  if (Storage.exists("/.crosspoint/pending_ao3_scan")) {
+  if (!isBookmarksLibrary() && Storage.exists("/.crosspoint/pending_ao3_scan")) {
     Storage.remove("/.crosspoint/pending_ao3_scan");
     pendingTransferScan = true;
   }
 
   loadFilterMode();
+  if (isBookmarksLibrary()) {
+    // Bookmark paths are mirrored under the developer-owned bookmark root;
+    // folder-tree scans and automatic indexing remain main-library features.
+    filterMode = FilterMode::AUTOMATIC;
+    autoIndexOnOpen_ = false;
+  }
   Ao3TagMergeStore::load();
   loadSortFilterState();
   MARKED_FOR_LATER_STORE.loadFromFile();
@@ -317,11 +341,11 @@ void Ao3LibraryActivity::loadPageCache(int page) {
 void Ao3LibraryActivity::loop() {
   // Still loading — loadViewEntries() will flip indexState on first call
   if (indexState == IndexState::UNKNOWN) {
-    if (autoIndexOnOpen_ && !autoIndexLaunched_ && !ao3Folder.empty()) {
+    if (!isBookmarksLibrary() && autoIndexOnOpen_ && !autoIndexLaunched_ && !ao3Folder.empty()) {
       bool full = false;
       {
         HalFile f;
-        if (Storage.openFileForRead("AO3L", "/.crosspoint/ao3_library_index.bin", f)) {
+        if (Storage.openFileForRead("AO3L", activeIndexPath(), f)) {
           char magic[4]; uint8_t version; uint16_t recordCount;
           if (f.read(magic, 4) == 4 && f.read(&version, 1) == 1 &&
               f.read((uint8_t*)&recordCount, 2) == 2 &&
@@ -333,7 +357,7 @@ void Ao3LibraryActivity::loop() {
               if (f.read((uint8_t*)&rec, sizeof(rec)) != sizeof(rec)) break;
               if (!(rec.flags & 0x01)) liveCount++;
             }
-            full = (liveCount >= MAX_LIBRARY_BOOKS);
+            full = (liveCount >= activeLibraryCapacity());
           }
           f.close();
         }
@@ -366,7 +390,7 @@ void Ao3LibraryActivity::loop() {
 
     if (!swapNavButtons) {
       // Default: side buttons open panels, front left/right scroll
-      if (mappedInput.wasReleased(MappedInputManager::Button::Up ) &&
+      if (!isBookmarksLibrary() && mappedInput.wasReleased(MappedInputManager::Button::Up ) &&
           mappedInput.getHeldTime() < 500) {
         screenState = ScreenState::MANAGE_PANEL;
         managePanelRowIndex = 0;
@@ -421,7 +445,7 @@ void Ao3LibraryActivity::loop() {
         requestUpdate(true);
         return;
       }
-      if (mappedInput.wasReleased(MappedInputManager::Button::Left) &&
+      if (!isBookmarksLibrary() && mappedInput.wasReleased(MappedInputManager::Button::Left) &&
           mappedInput.getHeldTime() < 500) {
         screenState = ScreenState::MANAGE_PANEL;
         managePanelRowIndex = 0;
@@ -515,7 +539,7 @@ void Ao3LibraryActivity::loop() {
         }
         
         // Tapping anywhere in the bottom 56px band opens the manage panel
-        if (ty >= renderer.getScreenHeight() - 56) {
+        if (!isBookmarksLibrary() && ty >= renderer.getScreenHeight() - 56) {
           screenState = ScreenState::MANAGE_PANEL;
           managePanelRowIndex = 0;
           requestUpdate(true);
@@ -582,6 +606,7 @@ void Ao3LibraryActivity::loop() {
                 auto it = std::find_if(viewEntries.begin(), viewEntries.end(),
                                        [hash](const ViewEntry& v) { return v.cacheHash == hash; });
                 if (it != viewEntries.end()) {
+                  Ao3Librarian::setRecordStatus(epubPath, static_cast<uint8_t>(actionRes->newStatus));
                   uint8_t bits = static_cast<uint8_t>(it->filterBits & ~kFilterStatusMask);
                   bits = static_cast<uint8_t>(bits | (static_cast<uint8_t>(actionRes->newStatus) & kFilterStatusMask));
                   const int flags = Ao3Librarian::getRecordFlags(epubPath);
@@ -2081,7 +2106,7 @@ bool Ao3LibraryActivity::passesFilter(const ViewEntry& v, const FilterHashes& h)
 
 void Ao3LibraryActivity::rebuildViewEntries() {
   viewEntries.clear();
-  const char* indexPath = "/.crosspoint/ao3_library_index.bin";
+  const char* indexPath = activeIndexPath();
 
   SearchToken tokens[8];
   const int tokenCount = parseSearchTokens(activeState.textQuery, tokens, 8);
@@ -2160,7 +2185,7 @@ void Ao3LibraryActivity::rebuildViewEntries() {
     return;
   }
 
-  if (recordCount > MAX_LIBRARY_BOOKS) {
+  if (recordCount > activeLibraryCapacity()) {
     f.close();
     indexState = IndexState::CORRUPT;
     return;
@@ -2184,7 +2209,18 @@ void Ao3LibraryActivity::rebuildViewEntries() {
   }
 
   const FilterHashes filterHashes = computeFilterHashes(activeState);
+#if defined(BOARD_HAS_PSRAM)
+  LOG_INF("AO3L", "View index request: %u records, %u bytes; PSRAM free=%u largest=%u",
+          static_cast<unsigned>(recordCount), static_cast<unsigned>(recordCount * sizeof(ViewEntry)),
+          static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)),
+          static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM)));
+#else
+  LOG_INF("AO3L", "View index request: %u records, %u bytes; internal RAM allocator",
+          static_cast<unsigned>(recordCount), static_cast<unsigned>(recordCount * sizeof(ViewEntry)));
+#endif
   viewEntries.reserve(recordCount);
+  LOG_INF("AO3L", "View index allocated at %p with capacity %u", viewEntries.data(),
+          static_cast<unsigned>(viewEntries.capacity()));
 
   bool hideFinished = false;
   {
@@ -2302,7 +2338,7 @@ void Ao3LibraryActivity::buildFandomList(std::vector<std::string>& out) const {
       return;
   }
 
-  const char* indexPath = "/.crosspoint/ao3_library_index.bin";
+  const char* indexPath = activeIndexPath();
   HalFile f;
   if (!Storage.openFileForRead("AO3L", indexPath, f)) return;
 
@@ -2313,7 +2349,7 @@ void Ao3LibraryActivity::buildFandomList(std::vector<std::string>& out) const {
   f.read(&version, 1);
   f.read((uint8_t*)&recordCount, 2);
 
-  if (memcmp(magic, "AO3X", 4) != 0 || recordCount > MAX_LIBRARY_BOOKS) {
+  if (memcmp(magic, "AO3X", 4) != 0 || recordCount > activeLibraryCapacity()) {
     f.close();
     return;
   }
@@ -2372,7 +2408,7 @@ void Ao3LibraryActivity::buildRelationshipList(const char* fandom, std::vector<s
       return;
   }
 
-  const char* indexPath = "/.crosspoint/ao3_library_index.bin";
+  const char* indexPath = activeIndexPath();
   HalFile f;
   if (!Storage.openFileForRead("AO3L", indexPath, f)) return;
 
@@ -2383,7 +2419,7 @@ void Ao3LibraryActivity::buildRelationshipList(const char* fandom, std::vector<s
   f.read(&version, 1);
   f.read((uint8_t*)&recordCount, 2);
 
-  if (memcmp(magic, "AO3X", 4) != 0 || recordCount > MAX_LIBRARY_BOOKS) {
+  if (memcmp(magic, "AO3X", 4) != 0 || recordCount > activeLibraryCapacity()) {
     f.close();
     return;
   }

@@ -49,17 +49,13 @@ const char* matchMethodName(const DocumentMatchMethod method) {
 }  // namespace
 
 KOReaderSyncActivity::KOReaderSyncActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
-                                           const std::string& epubPath, int currentSpineIndex, int currentPage,
-                                           int totalPagesInSpine, SavedProgressPosition localKoPos,
-                                           std::string localChapterName, std::optional<uint16_t> currentParagraphIndex)
+                                           const std::string& epubPath, CrossPointPosition localPosition,
+                                           SavedProgressPosition localKoPos, std::string localChapterName)
     : Activity("KOReaderSync", renderer, mappedInput),
       UiAppHost(renderer),
       epubPath(epubPath),
       localChapterName(std::move(localChapterName)),
-      currentSpineIndex(currentSpineIndex),
-      currentPage(currentPage),
-      totalPagesInSpine(totalPagesInSpine),
-      currentParagraphIndex(currentParagraphIndex),
+      localPosition(localPosition),
       remoteProgress{},
       remotePosition{},
       localProgress(std::move(localKoPos)) {}
@@ -239,7 +235,7 @@ void KOReaderSyncActivity::performSync() {
   // The standard KOReader progress XPath is the authoritative content anchor.
   // The CrossPoint server's existing rich page hints remain a legacy fallback.
   SavedProgressPosition koPos = {remoteProgress.progress, remoteProgress.percentage};
-  remotePosition = ProgressMapper::toCrossPoint(epub, koPos, renderer, currentSpineIndex, totalPagesInSpine);
+  remotePosition = ProgressMapper::toCrossPoint(epub, koPos, renderer, localPosition.spineIndex, localPosition.totalPages);
   if (!remotePosition.hasVisibleTextOffset && remoteProgress.position.has_value()) {
     // toCrossPoint above already tried koPos.xpath; if the rich position carries the same XPath,
     // tell fromRichPosition to skip re-resolving it and use its page hints directly.
@@ -310,10 +306,10 @@ void KOReaderSyncActivity::performUpload() {
                       : localProgress.percentage > 1.0f ? 1.0f
                                                         : localProgress.percentage;
     pos.pctQ = static_cast<uint32_t>(pct * 1000000.0f + 0.5f);
-    pos.spineIndex = static_cast<uint16_t>(currentSpineIndex);
-    pos.pageNumber = static_cast<uint16_t>(currentPage);
-    pos.totalPages = static_cast<uint16_t>(totalPagesInSpine > 0 ? totalPagesInSpine : 1);
-    pos.paragraphIndex = currentParagraphIndex;
+    pos.spineIndex = static_cast<uint16_t>(localPosition.spineIndex);
+    pos.pageNumber = static_cast<uint16_t>(localPosition.pageNumber);
+    pos.totalPages = static_cast<uint16_t>(localPosition.totalPages > 0 ? localPosition.totalPages : 1);
+    pos.paragraphIndex = localPosition.paragraphIndex;
     pos.xpath = localProgress.xpath;
     progress.position = std::move(pos);
   }
@@ -458,13 +454,13 @@ void KOReaderSyncActivity::buildResultScreen(UiScreen& screen) {
                               : (std::string(tr(STR_SECTION_PREFIX)) + std::to_string(remotePosition.spineIndex + 1));
     const std::string localChapter =
         !localChapterName.empty() ? localChapterName
-                                  : (std::string(tr(STR_SECTION_PREFIX)) + std::to_string(currentSpineIndex + 1));
+                                  : (std::string(tr(STR_SECTION_PREFIX)) + std::to_string(localPosition.spineIndex + 1));
 
     char remoteVal[64];
     snprintf(remoteVal, sizeof(remoteVal), tr(STR_PAGE_OVERALL_FORMAT), remotePosition.pageNumber + 1,
              remoteProgress.percentage * 100);
     char localVal[64];
-    snprintf(localVal, sizeof(localVal), tr(STR_PAGE_TOTAL_OVERALL_FORMAT), currentPage + 1, totalPagesInSpine,
+    snprintf(localVal, sizeof(localVal), tr(STR_PAGE_TOTAL_OVERALL_FORMAT), localPosition.pageNumber + 1, localPosition.totalPages,
              localProgress.percentage * 100);
     char deviceStr[80];
     deviceStr[0] = '\0';

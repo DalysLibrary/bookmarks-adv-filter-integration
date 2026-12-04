@@ -12,7 +12,7 @@
 #include "../../Ao3SavedSearchStore.h"
 #include "../../Ao3TagMergeStore.h"
 #include "../../components/UITheme.h"
-#include "../../components/icons/Ao3searchBarIcons.h"
+#include "Ao3searchBarIcons.h"
 #include "../../components/icons/search24.h"
 #include "../../fontIds.h"
 

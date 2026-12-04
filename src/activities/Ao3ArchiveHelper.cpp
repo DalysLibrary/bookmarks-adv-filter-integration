@@ -1,3 +1,4 @@
+#include "../Ao3Paths.h"
 #include "Ao3ArchiveHelper.h"
 #include "Ao3LibraryMetadata.h"
 #include "CrossPointState.h"

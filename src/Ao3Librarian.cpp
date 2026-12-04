@@ -1,3 +1,4 @@
+#include "Ao3Paths.h"
 #include "Ao3Librarian.h"
 #include "Ao3LibraryQuery.h"
 #include "BookStatus.h"

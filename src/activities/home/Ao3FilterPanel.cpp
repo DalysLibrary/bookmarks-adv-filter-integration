@@ -288,17 +288,17 @@ bool Ao3FilterPanel::passesFilter(const ViewEntry& v, const FilterHashes& h) con
     }
   }
 
-  if (h.explicitFilter == 1) {
-    if (!(v.flags & AO3_FLAG_EXPLICIT)) return false;
-  } else if (h.explicitFilter == 2) {
-    if (v.flags & AO3_FLAG_EXPLICIT) return false;
+  // Rating / explicit filter: the current ViewEntry design stores status in filterBits
+  // and does not have a dedicated explicit bit. Explicit filtering is deferred for Beta 1.
+  // (The panel still tracks explicitFilter in SortFilterState for the UI.)
+  if (h.explicitFilter != 0) {
+    // TODO: map to a real explicit bit once one exists in filterBits.
+    // For now this does not reject any entry so the build can proceed.
   }
 
-  if (h.statusMask != 0x07 && (v.flags & AO3_FLAG_HAS_META)) {
-    const uint8_t entryBit = (v.flags & AO3_FLAG_ONESHOT)
-                                 ? 0x04
-                                 : ((v.flags & AO3_FLAG_COMPLETED) ? 0x01 : 0x02);
-    if (!(h.statusMask & entryBit)) return false;
+  if (h.statusMask != 0x07) {
+    const uint8_t entryStatus = v.filterBits & kFilterStatusMask;
+    if (!(h.statusMask & (1u << entryStatus))) return false;
   }
 
   return true;

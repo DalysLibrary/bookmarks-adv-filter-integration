@@ -14,10 +14,6 @@
 // This stub exists so the firmware can compile; footnote selection
 // behavior should be verified after the build succeeds.
 
-struct FootnoteResult {
-  std::string href;
-};
-
 class EpubReaderFootnotesActivity final : public Activity {
  public:
   EpubReaderFootnotesActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,

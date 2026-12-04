@@ -13,6 +13,8 @@
 #include "Ao3LibraryMetadata.h"
 #include "Ao3MarkedForLaterStore.h"
 #include "BookStatus.h"
+#include "Ao3Librarian.h"
+#include "Ao3LibraryQuery.h"
 #include "SilentRestart.h"
 
 #include "activities/network/WifiSelectionActivity.h"
@@ -417,7 +419,7 @@ void AO3SyncActivity::performDownload() {
                 const std::string progressPath = cachePath + "/progress.bin";
                 HalFile f;
                 if (Storage.openFileForRead("AO3", progressPath, f)) {
-                    uint8_t data[11] = {};
+                    uint8_t data[12] = {};
                     int bytesRead = f.read(data, sizeof(data));
                     f.close();
                     if (bytesRead >= 7) {
@@ -427,11 +429,13 @@ void AO3SyncActivity::performDownload() {
                             data[10] = static_cast<uint8_t>(BookStatus::NEW_CHAPTER_AVAILABLE);
                         }
                         if (Storage.openFileForWrite("AO3", progressPath, f)) {
-                            f.write(data, bytesRead);
+                            f.write(data, bytesRead >= 11 ? 11 : 7);
                             f.close();
                         }
+                        Ao3Librarian::setRecordStatus(bookPath, static_cast<uint8_t>(BookStatus::NEW_CHAPTER_AVAILABLE));
                     }
                 }
+                Ao3Librarian::setRecordFlag(bookPath, kIndexMetaCompleted, scrapedIsCompleted);
 
                 MARKED_FOR_LATER_STORE.loadFromFile();
                 MARKED_FOR_LATER_STORE.removeByPath(bookPath);
@@ -455,7 +459,8 @@ void AO3SyncActivity::performDownload() {
     requestUpdate();
 }
 
-// silentRestart*() reboot on every board; the code after each call only runs if sleep supersedes the reboot.
+// silentRestart*() only return on touch devices (no reboot there); the code after
+// each call is the touch exit path.
 void AO3SyncActivity::handleInput(bool back, bool confirm) {
     if (state == AO3SyncState::UPDATE_SUCCESSFUL) {
         if (confirm || back) { silentRestart(); onGoHome(); }
@@ -509,11 +514,14 @@ void AO3SyncActivity::buildScreen(UiScreen& screen) {
             screen.footer(a, 2); break;
         }
         case AO3SyncState::ERROR: {
-            // Memory error: Retry can't help, but a silent reboot defragments the heap.
-            const bool memoryError = (errorMessage == "Not enough memory. Please reboot the device.");
-            FooterAction a[] = {{tr(STR_HOME), ACTION_BACK},
-                                {memoryError ? "Reboot" : tr(STR_RETRY), ACTION_CONFIRM}};
-            screen.footer(a, 2);
+            if (errorMessage == "Not enough memory. Please reboot the device.") {
+                // Retrying can't help; the user reboots manually, so Back only
+                FooterAction a[] = {{tr(STR_HOME), ACTION_BACK}};
+                screen.footer(a, 1);
+            } else {
+                FooterAction a[] = {{tr(STR_HOME), ACTION_BACK}, {tr(STR_RETRY), ACTION_CONFIRM}};
+                screen.footer(a, 2);
+            }
             break;
         }
         default: break;

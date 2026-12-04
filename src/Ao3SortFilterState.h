@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include <string.h>
 
 enum class SortMode : uint8_t {
     ALPHABETIC  = 0,
@@ -9,14 +10,32 @@ enum class SortMode : uint8_t {
     AUTHOR      = 4
 };
 
+// How the reading-status and publication-status groups combine.
+// Inside a group a book may match any ticked row. ALL (the default) requires
+// every group that has a tick. ANY lets a book match any such group.
+enum class CombineMode : uint8_t {
+    ALL = 0,
+    ANY = 1
+};
+
 struct SortFilterState {
     char     fandom[32] = {};
     char     relationship[32] = {};
     bool     relationshipNoneOnly = false;
     SortMode sortMode = SortMode::ALPHABETIC;
     bool     ascending = true;
-    char     query[32] = {};
-    uint8_t  searchIn = 0;        // 0 = All, 1 = Title, 2 = Author, 3 = Series
-    uint8_t  explicitFilter = 0;  // 0 = Any, 1 = Explicit Only, 2 = Exclude Explicit
-    uint8_t  statusMask = 0x07;   // bit 0 = Completed, bit 1 = WIPs, bit 2 = One-Shots
+    uint64_t titleInitials = 0;
+    uint64_t authorInitials = 0;
+    uint8_t  statusMask = 0;        // bits 0-4: Unread, Reading, Finished, Waiting, New Chapter
+    uint8_t  publicationMask = 0;   // bit 0 WIP, bit 1 Completed in AO3
+    CombineMode combine = CombineMode::ALL;
+    char     textQuery[32] = {};
 };
+
+inline bool filterFieldsDiffer(const SortFilterState& a, const SortFilterState& b) {
+    return strcmp(a.fandom, b.fandom) != 0 || strcmp(a.relationship, b.relationship) != 0 ||
+           a.relationshipNoneOnly != b.relationshipNoneOnly || a.titleInitials != b.titleInitials ||
+           a.authorInitials != b.authorInitials || a.statusMask != b.statusMask ||
+           a.publicationMask != b.publicationMask || a.combine != b.combine ||
+           strcmp(a.textQuery, b.textQuery) != 0;
+}

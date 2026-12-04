@@ -13,6 +13,7 @@
 #include "Ao3MarkedForLaterStore.h"
 #include "../../Ao3LibraryMetadata.h"
 #include "BookActionActivity.h"
+#include "../../Ao3Librarian.h"
 
 #include "CrossPointState.h"
 // Silent restart to Dashboard or AO3 Library, depending on the hint set by the activity that called silentRestartToHint()
@@ -431,19 +432,19 @@ void RecentBooksActivity::buildScreen(UiScreen& screen) {
   screen.insetContent(fui::Insets{-6, 0, 0, 0});
 
   fui::ListProps props;
+  syncTabListViewport(screen, props, /*hasSubtitle=*/true);
+
   props.items = rowItems.data();
   props.count = static_cast<uint16_t>(rowItems.size());
-
+  
   props.action = ACTION_ROW;
   props.inputMask = fui::InputTouch | fui::InputLongPress;
 
   props.labelText = screen.theme().bodyText;
   props.subtitleText = screen.theme().smallText;
-
+  
   // 2. Switch the FUI Small Font slot to 8pt right before drawing the list for the Authors
   uiTarget.setFont(fui::GfxRendererTarget::FONT_SMALL, SMALL_FONT_ID);
-
-  syncTabListViewport(screen, props);
 
   screen.list(props);
 }
@@ -472,6 +473,7 @@ void RecentBooksActivity::revertMarkedForLaterStatus(const std::string& path) {
     f.write(data, 11);
     f.close();
   }
+  Ao3Librarian::setRecordStatus(path, static_cast<uint8_t>(BookStatus::START));
 }
 
 void RecentBooksActivity::launchDashboardMenu(const std::string& path, const std::string& title) {

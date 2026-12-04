@@ -432,7 +432,7 @@ void RecentBooksActivity::buildScreen(UiScreen& screen) {
   screen.insetContent(fui::Insets{-6, 0, 0, 0});
 
   fui::ListProps props;
-  syncTabListViewport(screen, props, /*hasSubtitle=*/true);
+  syncTabListViewport(screen, props);
 
   props.items = rowItems.data();
   props.count = static_cast<uint16_t>(rowItems.size());

@@ -135,9 +135,13 @@ void Ao3EndOfBookActivity::buildActiveRows() {
     const uint32_t pathHash = static_cast<uint32_t>(std::hash<std::string>{}(bookPath));
     isBookmarked = Ao3Librarian::hasLiveHash(Ao3Paths::BOOKMARKS_INDEX, pathHash);
   }
+  {
+    const uint32_t pathHash = static_cast<uint32_t>(std::hash<std::string>{}(bookPath));
+    inReadIndex = Ao3Librarian::hasLiveHash(Ao3Paths::READ_INDEX, pathHash);
+  }
+  inReadFolder = Ao3ArchiveHelper::isInAo3ReadFolder(bookPath) ||
+                 (Ao3ArchiveHelper::isInReadFolder(bookPath) && !isBookmarked);
   libraryMode = isBookmarked ? Ao3LibraryMode::BOOKMARKS : Ao3LibraryMode::REGULAR;
-  // Bookmarks live under /read too, so only the plain read folder counts as archived.
-  const bool archived = Ao3ArchiveHelper::isInReadFolder(bookPath) && !isBookmarked;
   activeRows.push_back(ROW_GO_HOME);
   activeRows.push_back(ROW_AO3_PAGE);
   if (!seriesName.empty()) {
@@ -146,14 +150,18 @@ void Ao3EndOfBookActivity::buildActiveRows() {
   if (!isCompleted) {
     activeRows.push_back(ROW_UPDATE);
   }
-  if (!archived) {
+  if (inReadFolder) {
+    activeRows.push_back(ROW_ARCHIVE);
+  } else {
     activeRows.push_back(ROW_BOOKMARK);
+    activeRows.push_back(ROW_READ_INDEX);
+    activeRows.push_back(ROW_ARCHIVE);
   }
 }
 
 bool Ao3EndOfBookActivity::isRowEnabled(int index) const {
-  // Archive is unavailable while bookmarked: both live under /read.
-  return !(activeRows[index] == ROW_ARCHIVE && isBookmarked);
+  (void)index;
+  return true;
 }
 
 void Ao3EndOfBookActivity::loadBookInfo() {
@@ -229,6 +237,7 @@ void Ao3EndOfBookActivity::buildScreen(UiScreen& uiScreen) {
       case ROW_SERIES:   return fui::bitmapFromIcon(icon_series_fic_32);
       case ROW_UPDATE:   return fui::bitmapFromIcon(icon_update_fic_32);
       case ROW_BOOKMARK: return fui::bitmapFromIcon(isBookmarked ? icon_bookmarkremove_fic_32 : icon_bookmark_fic_32);
+      case ROW_READ_INDEX: return fui::bitmapFromIcon(icon_archive_fic_32);
       case ROW_ARCHIVE:  return fui::bitmapFromIcon(icon_archive_fic_32);
     }
     return {};
@@ -292,7 +301,8 @@ void Ao3EndOfBookActivity::buildScreen(UiScreen& uiScreen) {
       case ROW_SERIES:   return "Series";
       case ROW_UPDATE:   return "Update";
       case ROW_BOOKMARK: return isBookmarked ? "Remove B." : "Bookmark";
-      case ROW_ARCHIVE:  return "Archive";
+      case ROW_READ_INDEX: return inReadIndex ? "Undo read" : "Read index";
+      case ROW_ARCHIVE:  return inReadFolder ? "Restore" : "Read folder";
       case ROW_GO_HOME:  return "Go Home";
     }
     return "";
@@ -528,24 +538,46 @@ void Ao3EndOfBookActivity::activateIndex(int index) {
       break;
     }
 
+    case ROW_READ_INDEX: {
+      const bool was = inReadIndex;
+      std::string newPath;
+      {
+        RenderLock lock(*this);
+        GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
+        newPath = was ? Ao3ArchiveHelper::removeFromReadIndex(bookPath)
+                      : Ao3ArchiveHelper::moveToReadIndex(bookPath);
+        if (!newPath.empty()) {
+          GUI.drawPopup(renderer, was ? "Returned to Library" : "Moved to Read Index");
+          delay(800);
+          buildActiveRows();
+        }
+      }
+      if (newPath.empty()) requestUpdate(true);
+      else requestUpdate(true);
+      break;
+    }
+
     case ROW_ARCHIVE: {
-      if (!isRowEnabled(index)) break;
-      // Same flow as "Move to Read Folder" in BookActionActivity.
+      if (inReadFolder) {
+        const std::string restored = Ao3ArchiveHelper::restoreFic(bookPath);
+        if (restored.empty()) { requestUpdate(true); break; }
+        bookPath = restored;
+        fileMoved = true;
+        returnToLibraryOrBrowser();
+        break;
+      }
       auto handler = [this](const ActivityResult& res) {
-        if (res.isCancelled) {
-          requestUpdate(true);
-          return;
-        }
-        if (Ao3ArchiveHelper::archiveFic(bookPath).empty()) {  // empty = move failed
-          requestUpdate(true);
-          return;
-        }
-        // The fic left the library, so this screen has nothing left to show.
+        if (res.isCancelled) { requestUpdate(true); return; }
+        const std::string moved = Ao3ArchiveHelper::archiveFic(bookPath);
+        if (moved.empty()) { requestUpdate(true); return; }
+        bookPath = moved;
+        fileMoved = true;
         returnToLibraryOrBrowser();
       };
-      startActivityForResult(std::make_unique<ConfirmationActivity>(renderer, mappedInput, "Move to Read Folder?",
-                                                                    "The fic will leave the AO3 Library."),
-                             handler);
+      startActivityForResult(std::make_unique<ConfirmationActivity>(
+          renderer, mappedInput, "Move to Read Folder?",
+          "The fic moves into the Read folder inside your AO3 library."),
+          handler);
       break;
     }
 

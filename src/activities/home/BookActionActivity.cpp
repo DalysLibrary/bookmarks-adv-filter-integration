@@ -84,6 +84,8 @@ int BookActionActivity::logicalRow(int visual) const {
   if (hasAo3LibraryInfo && isInSeries) { if (visual == idx) return 7; idx++; } // Open AO3 Series
   if (isEpub && !isAlreadyArchived && !isBookmarked) { if (visual == idx) return 2; idx++; } // Index Book
   if (hasAo3LibraryInfo && !isAlreadyArchived) { if (visual == idx) return 8; idx++; } // Bookmark / Remove Bookmark
+  if (hasAo3LibraryInfo && !isAlreadyArchived) { if (visual == idx) return 9; idx++; } // Read index
+  if (hasAo3LibraryInfo && !isAlreadyArchived) { if (visual == idx) return 10; idx++; } // Read folder
   if (hasAo3LibraryInfo && isAlreadyArchived) { if (visual == idx) return 3; idx++; } // Restore to AO3 Library
   if (visual == idx)     return 4;                               // Delete
   return -1;
@@ -105,6 +107,8 @@ int BookActionActivity::listCount() const {
   if (hasAo3LibraryInfo && isInSeries) n++; // Open AO3 Series
   if (isEpub && !isAlreadyArchived && !isBookmarked) n++;  // Index Book
   if (hasAo3LibraryInfo && !isAlreadyArchived) n++;  // Bookmark / Remove Bookmark
+  if (hasAo3LibraryInfo && !isAlreadyArchived) n++;  // Read index
+  if (hasAo3LibraryInfo && !isAlreadyArchived) n++;  // Read folder
   if (hasAo3LibraryInfo && isAlreadyArchived) n++;  // Restore to AO3 Library
   return n;
 }
@@ -140,14 +144,17 @@ void BookActionActivity::onEnter() {
       infoFile.close();
     }
   }
-  isAlreadyArchived = Ao3ArchiveHelper::isInReadFolder(filePath);
+  isAlreadyArchived = Ao3ArchiveHelper::isInReadFolder(filePath) || Ao3ArchiveHelper::isInAo3ReadFolder(filePath);
   isBookmarked = Ao3Paths::isInBookmarks(filePath);
   if (!isBookmarked) {
     const uint32_t pathHash = static_cast<uint32_t>(std::hash<std::string>{}(filePath));
     isBookmarked = Ao3Librarian::hasLiveHash(Ao3Paths::BOOKMARKS_INDEX, pathHash);
   }
-  // A bookmarked file under /read is the old move. It is not a plain archive.
-  if (isBookmarked) isAlreadyArchived = false;
+  if (isBookmarked && Ao3Paths::isInBookmarks(filePath)) isAlreadyArchived = false;
+  {
+    const uint32_t pathHash = static_cast<uint32_t>(std::hash<std::string>{}(filePath));
+    isInReadIndex = Ao3Librarian::hasLiveHash(Ao3Paths::READ_INDEX, pathHash);
+  }
   isEpub = FsHelpers::hasEpubExtension(filePath);
   isXtc  = FsHelpers::hasXtcExtension(filePath);
   
@@ -200,6 +207,8 @@ void BookActionActivity::buildScreen(UiScreen& uiScreen) {
       case 6: rowTitles[i] = "Show AO3 Page QR"; break;
       case 7: rowTitles[i] = "Show Series"; break;
       case 8: rowTitles[i] = isBookmarked ? "Remove Bookmark" : "Bookmark Fic"; break;
+      case 9: rowTitles[i] = isInReadIndex ? "Remove from Read Index" : "Move to Read Index"; break;
+      case 10: rowTitles[i] = "Move to Read Folder"; break;
     }
 
     if (logicalRow(i) == 1) {
@@ -468,6 +477,51 @@ void BookActionActivity::activateIndex(int index) {
                              : "The fic must be indexed and the bookmark list not full."),
             [this](const ActivityResult&) { requestUpdate(true); });
       }
+      break;
+    }
+
+    case 9: {
+      auto handler = [this](const ActivityResult& res) {
+        if (res.isCancelled) { requestUpdate(true); return; }
+        saveStatusIfModified();
+        const std::string newPath = isInReadIndex ? Ao3ArchiveHelper::removeFromReadIndex(filePath)
+                                                  : Ao3ArchiveHelper::moveToReadIndex(filePath);
+        if (newPath.empty()) { requestUpdate(true); return; }
+        BookActionResult result;
+        result.modified = true;
+        result.archived = true;
+        result.newPath = newPath;
+        result.newStatus = currentStatus;
+        setResult(ActivityResult(std::move(result)));
+        finish();
+      };
+      startActivityForResult(std::make_unique<ConfirmationActivity>(
+          renderer, mappedInput,
+          isInReadIndex ? "Remove from Read Index?" : "Move to Read Index?",
+          isInReadIndex ? "The fic returns to the main library. The file stays put."
+                        : "The fic leaves the main library. The file stays put."),
+          handler);
+      break;
+    }
+
+    case 10: {
+      auto handler = [this](const ActivityResult& res) {
+        if (res.isCancelled) { requestUpdate(true); return; }
+        saveStatusIfModified();
+        const std::string newPath = Ao3ArchiveHelper::archiveFic(filePath);
+        if (newPath.empty()) { requestUpdate(true); return; }
+        BookActionResult result;
+        result.modified = true;
+        result.archived = true;
+        result.newPath = newPath;
+        result.newStatus = currentStatus;
+        setResult(ActivityResult(std::move(result)));
+        finish();
+      };
+      startActivityForResult(std::make_unique<ConfirmationActivity>(
+          renderer, mappedInput, "Move to Read Folder?",
+          "The fic moves into the Read folder inside your AO3 library."),
+          handler);
       break;
     }
 

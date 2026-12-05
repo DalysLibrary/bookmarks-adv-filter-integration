@@ -153,6 +153,58 @@ std::string uniquePath(const std::string& path) {
 
 namespace Ao3ArchiveHelper {
 
+std::string ao3ReadRoot() {
+    std::string root = loadAo3FolderSetting();
+    while (root.size() > 1 && root.back() == '/') root.pop_back();
+    if (root.empty() || root == "/") return "";
+    return root + "/Read";
+}
+
+bool isInAo3ReadFolder(const std::string& path) {
+    const std::string root = ao3ReadRoot();
+    if (root.empty()) return false;
+    return path.size() > root.size() + 1 &&
+           path.compare(0, root.size(), root) == 0 &&
+           path[root.size()] == '/';
+}
+
+static bool loadAnyRecord(uint32_t hash, CompactIndexRecord& rec) {
+    if (Ao3Librarian::readLiveHash(Ao3Paths::MAIN_INDEX, hash, rec)) return true;
+    if (Ao3Librarian::readLiveHash(Ao3Paths::BOOKMARKS_INDEX, hash, rec)) return true;
+    return Ao3Librarian::readLiveHash(Ao3Paths::READ_INDEX, hash, rec);
+}
+
+std::string moveToReadIndex(const std::string& srcPath) {
+    if (isInReadFolder(srcPath) || isInAo3ReadFolder(srcPath)) return "";
+    const uint32_t hash = static_cast<uint32_t>(std::hash<std::string>{}(srcPath));
+    if (Ao3Librarian::hasLiveHash(Ao3Paths::READ_INDEX, hash)) return srcPath;
+    CompactIndexRecord rec;
+    if (!loadAnyRecord(hash, rec)) return "";
+    if (!Ao3Librarian::hasRoom(Ao3Paths::READ_INDEX)) return "";
+    rec.cacheHash = hash;
+    rec.flags = static_cast<uint8_t>(rec.flags & ~(kIndexTombstone | kIndexHeld));
+    if (!Ao3Librarian::writeIndexRecord(rec, Ao3Paths::READ_INDEX)) return "";
+    if (!Ao3Librarian::parkHash(hash) && !Ao3Librarian::hasLiveHash(Ao3Paths::BOOKMARKS_INDEX, hash)) {
+        Ao3Librarian::tombstoneHash(Ao3Paths::READ_INDEX, hash);
+        return "";
+    }
+    return srcPath;
+}
+
+std::string removeFromReadIndex(const std::string& srcPath) {
+    if (isInReadFolder(srcPath) || isInAo3ReadFolder(srcPath)) return "";
+    const uint32_t hash = static_cast<uint32_t>(std::hash<std::string>{}(srcPath));
+    CompactIndexRecord rec;
+    if (!Ao3Librarian::readLiveHash(Ao3Paths::READ_INDEX, hash, rec)) return "";
+    rec.flags = static_cast<uint8_t>(rec.flags & ~(kIndexTombstone | kIndexHeld));
+    if (!Ao3Librarian::unparkHash(rec)) return "";
+    if (!Ao3Librarian::tombstoneHash(Ao3Paths::READ_INDEX, hash)) {
+        Ao3Librarian::parkHash(hash);
+        return "";
+    }
+    return srcPath;
+}
+
 std::string buildDestinationPath(const std::string& srcPath, const char* rootOverride) {
     const std::string ao3Folder = loadAo3FolderSetting();
 
@@ -229,53 +281,89 @@ std::string buildDestinationPath(const std::string& srcPath, const char* rootOve
 }
 
 std::string archiveFic(const std::string& srcPath) {
-    const std::string dstPath = buildDestinationPath(srcPath);
-    if (dstPath.empty()) {
-        LOG_ERR("AO3ARC", "Failed to build destination path for: %s", srcPath.c_str());
+    if (isInReadFolder(srcPath) || isInAo3ReadFolder(srcPath)) return "";
+    const std::string root = ao3ReadRoot();
+    if (root.empty()) return "";
+    const uint32_t oldHash = static_cast<uint32_t>(std::hash<std::string>{}(srcPath));
+    CompactIndexRecord rec;
+    if (!loadAnyRecord(oldHash, rec)) return "";
+    const bool wasBookmarked = Ao3Librarian::hasLiveHash(Ao3Paths::BOOKMARKS_INDEX, oldHash);
+    if (!Ao3Librarian::hasRoom(Ao3Paths::READ_INDEX)) return "";
+
+    const std::string dstPath = buildDestinationPath(srcPath, root.c_str());
+    if (dstPath.empty() || !Storage.rename(srcPath.c_str(), dstPath.c_str())) return "";
+
+    const std::string oldCache = cachePathFor(srcPath);
+    const std::string newCache = cachePathFor(dstPath);
+    if (Storage.exists(newCache.c_str())) Storage.removeDir(newCache.c_str());
+    if (Storage.exists(oldCache.c_str()) && !Storage.rename(oldCache.c_str(), newCache.c_str())) {
+        Storage.rename(dstPath.c_str(), srcPath.c_str());
+        return "";
+    }
+    if (!patchSidecarPath(newCache, dstPath)) {
+        if (Storage.exists(newCache.c_str())) Storage.rename(newCache.c_str(), oldCache.c_str());
+        Storage.rename(dstPath.c_str(), srcPath.c_str());
         return "";
     }
 
-    // 1. Move the .epub file.
-    if (!Storage.rename(srcPath.c_str(), dstPath.c_str())) {
-        LOG_ERR("AO3ARC", "Rename failed: %s -> %s", srcPath.c_str(), dstPath.c_str());
+    rec.cacheHash = static_cast<uint32_t>(std::hash<std::string>{}(dstPath));
+    rec.flags = static_cast<uint8_t>(rec.flags & ~(kIndexTombstone | kIndexHeld));
+    if (!Ao3Librarian::writeIndexRecord(rec, Ao3Paths::READ_INDEX)) {
+        patchSidecarPath(newCache, srcPath);
+        Storage.rename(newCache.c_str(), oldCache.c_str());
+        Storage.rename(dstPath.c_str(), srcPath.c_str());
         return "";
     }
+    Ao3Librarian::tombstoneHash(Ao3Paths::MAIN_INDEX, oldHash);
+    Ao3Librarian::tombstoneHash(Ao3Paths::BOOKMARKS_INDEX, oldHash);
+    Ao3Librarian::tombstoneHash(Ao3Paths::READ_INDEX, oldHash);
+    if (wasBookmarked) Ao3Librarian::writeIndexRecord(rec, Ao3Paths::BOOKMARKS_INDEX);
 
-    // 2. Tombstone before the rename — uses original path hash for lookup.
-    Ao3Librarian::tombstoneRecord(srcPath);
-
-    // 3. Re-key cache directory — same pattern as moveFinishedBookToReadFolder.
-    const std::string oldCachePath = "/.crosspoint/epub_" +
-                                     std::to_string(std::hash<std::string>{}(srcPath));
-    const std::string newCachePath = "/.crosspoint/epub_" +
-                                     std::to_string(std::hash<std::string>{}(dstPath));
-    if (!oldCachePath.empty() && Storage.exists(oldCachePath.c_str())) {
-        if (!Storage.rename(oldCachePath.c_str(), newCachePath.c_str())) {
-            LOG_ERR("AO3ARC", "Failed to rename cache dir %s -> %s (non-fatal)",
-                    oldCachePath.c_str(), newCachePath.c_str());
-        }
-    }
-
-    // 4. Repoint recents entry to new path.
-    RECENT_BOOKS.updatePath(srcPath, dstPath, oldCachePath, newCachePath);
-
-    // 5. Repoint resume pointer if needed.
+    RECENT_BOOKS.updatePath(srcPath, dstPath, oldCache, newCache);
     if (APP_STATE.openEpubPath == srcPath) {
         APP_STATE.openEpubPath = dstPath;
         APP_STATE.saveToFile();
     }
-
-    // 6. Remove from dashboard stores.
     MARKED_FOR_LATER_STORE.removeByPath(srcPath);
     NEW_CHAPTERS_STORE.removeByPath(srcPath);
     AO3_WIPS_STORE.removeBook(srcPath);
-
-    LOG_INF("AO3ARC", "Archived: %s -> %s", srcPath.c_str(), dstPath.c_str());
     return dstPath;
 }
 
 std::string restoreFic(const std::string& srcPath) {
-    // Read original path from the stale filepath field in ao3_library_info.
+    if (isInAo3ReadFolder(srcPath)) {
+        std::string ao3Folder = loadAo3FolderSetting();
+        while (ao3Folder.size() > 1 && ao3Folder.back() == '/') ao3Folder.pop_back();
+        const std::string root = ao3ReadRoot();
+        const std::string original = ao3Folder + "/" + srcPath.substr(root.size() + 1);
+        const size_t slash = original.rfind('/');
+        if (slash != std::string::npos) Storage.mkdir(original.substr(0, slash).c_str(), true);
+        if (!Storage.rename(srcPath.c_str(), original.c_str())) return "";
+        const std::string oldCache = cachePathFor(srcPath);
+        const std::string newCache = cachePathFor(original);
+        if (Storage.exists(oldCache.c_str())) Storage.rename(oldCache.c_str(), newCache.c_str());
+        patchSidecarPath(newCache, original);
+        const uint32_t oldHash = static_cast<uint32_t>(std::hash<std::string>{}(srcPath));
+        const uint32_t newHash = static_cast<uint32_t>(std::hash<std::string>{}(original));
+        CompactIndexRecord rec;
+        const bool wasBookmarked = Ao3Librarian::hasLiveHash(Ao3Paths::BOOKMARKS_INDEX, oldHash);
+        if (Ao3Librarian::readLiveHash(Ao3Paths::READ_INDEX, oldHash, rec) ||
+            Ao3Librarian::readLiveHash(Ao3Paths::BOOKMARKS_INDEX, oldHash, rec)) {
+            rec.cacheHash = newHash;
+            rec.flags = static_cast<uint8_t>(rec.flags & ~(kIndexTombstone | kIndexHeld));
+            Ao3Librarian::writeIndexRecord(rec, Ao3Paths::MAIN_INDEX);
+            if (wasBookmarked) Ao3Librarian::writeIndexRecord(rec, Ao3Paths::BOOKMARKS_INDEX);
+        }
+        Ao3Librarian::tombstoneHash(Ao3Paths::READ_INDEX, oldHash);
+        Ao3Librarian::tombstoneHash(Ao3Paths::BOOKMARKS_INDEX, oldHash);
+        RECENT_BOOKS.updatePath(srcPath, original, oldCache, newCache);
+        if (APP_STATE.openEpubPath == srcPath) {
+            APP_STATE.openEpubPath = original;
+            APP_STATE.saveToFile();
+        }
+        return original;
+    }
+    // Older moves into /read still restore from the sidecar's original path.
     const std::string currentCachePath = "/.crosspoint/epub_" +
                                          std::to_string(std::hash<std::string>{}(srcPath));
     const std::string infoPath = currentCachePath + "/ao3_library_info";

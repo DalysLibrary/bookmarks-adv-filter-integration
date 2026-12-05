@@ -66,13 +66,11 @@ constexpr uint8_t kSavedStatusV2 = 0x40;
 
 enum StatusLine : int {
   SL_READ_HDR = 0,
-  SL_READ_PAD,
   SL_UNREAD,
   SL_READING,
   SL_FINISHED,
   SL_GAP,
   SL_AO3_HDR,
-  SL_AO3_PAD,
   SL_WIP,
   SL_WAIT,
   SL_NEW,
@@ -103,7 +101,7 @@ inline void layoutStatus(int top, int bottom, StatusGeom& g) {
   int pref[SL_COUNT];
   int sum = 0;
   for (int i = 0; i < SL_COUNT; i++) {
-    if (i == SL_READ_PAD || i == SL_AO3_PAD || i == SL_GAP) pref[i] = 14;
+    if (i == SL_GAP) pref[i] = 8;
     else if (i == SL_READ_HDR || i == SL_AO3_HDR) pref[i] = 20;
     else if (i == SL_OK) pref[i] = 28;
     else pref[i] = 24;
@@ -269,16 +267,10 @@ int clearRowForName(int row) {
   }
 }
 
-// 50% larger than the old 22px mark, and never taller than the row.
-constexpr int kClearMark = 33;
-inline int clearMarkSize(int rowH) {
-  return std::min(kClearMark, std::max(18, rowH - 6));
-}
-
 void drawClearMark(GfxRenderer& renderer, int x, int y, int s) {
-  renderer.fillRoundedRect(x, y, s, s, 6, true, true, true, true, Black);
-  const int pad = std::max(6, s / 5);
-  const int thick = s >= 28 ? 4 : 3;
+  renderer.fillRoundedRect(x, y, s, s, 4, true, true, true, true, Black);
+  const int pad = std::max(4, s / 5);
+  const int thick = s >= 20 ? 3 : 2;
   const int x0 = x + pad;
   const int y0 = y + pad;
   const int x1 = x + s - 1 - pad;
@@ -309,15 +301,13 @@ void highlightRow(GfxRenderer& renderer, int x, int y, int w, int h) {
 bool Ao3LibraryActivity::pendingTransferScan = false;
 
 bool Ao3LibraryActivity::isBookmarksLibrary() const {
-  // The official mode enum uses its zero value for the main AO3 library and
-  // its non-zero value for the Bookmarks Library.
-  return static_cast<int>(libraryMode_) != 0;
+  return libraryMode_ == Ao3LibraryMode::BOOKMARKS;
 }
 
 const char* Ao3LibraryActivity::activeIndexPath() const {
-  return isBookmarksLibrary()
-             ? Ao3Paths::indexPathFor(Ao3Paths::BOOKMARKS_PREFIX)
-             : "/.crosspoint/ao3_library_index.bin";
+  if (libraryMode_ == Ao3LibraryMode::BOOKMARKS) return Ao3Paths::BOOKMARKS_INDEX;
+  if (libraryMode_ == Ao3LibraryMode::READ) return Ao3Paths::READ_INDEX;
+  return Ao3Paths::MAIN_INDEX;
 }
 
 uint16_t Ao3LibraryActivity::activeLibraryCapacity() const {
@@ -335,15 +325,13 @@ void Ao3LibraryActivity::onEnter() {
   skipNextBackRelease = mappedInput.isPressed(MappedInputManager::Button::Back);
   autoIndexLaunched_ = false;
 
-  if (!isBookmarksLibrary() && Storage.exists("/.crosspoint/pending_ao3_scan")) {
+  if (libraryMode_ == Ao3LibraryMode::REGULAR && Storage.exists("/.crosspoint/pending_ao3_scan")) {
     Storage.remove("/.crosspoint/pending_ao3_scan");
     pendingTransferScan = true;
   }
 
   loadFilterMode();
-  if (isBookmarksLibrary()) {
-    // Bookmark paths are mirrored under the developer-owned bookmark root;
-    // folder-tree scans and automatic indexing remain main-library features.
+  if (libraryMode_ != Ao3LibraryMode::REGULAR) {
     filterMode = FilterMode::AUTOMATIC;
     autoIndexOnOpen_ = false;
   }
@@ -510,7 +498,7 @@ void Ao3LibraryActivity::loadPageCache(int page) {
 void Ao3LibraryActivity::loop() {
   // Still loading — loadViewEntries() will flip indexState on first call
   if (indexState == IndexState::UNKNOWN) {
-    if (!isBookmarksLibrary() && autoIndexOnOpen_ && !autoIndexLaunched_ && !ao3Folder.empty()) {
+    if (libraryMode_ == Ao3LibraryMode::REGULAR && autoIndexOnOpen_ && !autoIndexLaunched_ && !ao3Folder.empty()) {
       bool full = false;
       {
         HalFile f;
@@ -559,7 +547,7 @@ void Ao3LibraryActivity::loop() {
 
     if (!swapNavButtons) {
       // Default: side buttons open panels, front left/right scroll
-      if (!isBookmarksLibrary() && mappedInput.wasReleased(MappedInputManager::Button::Up ) &&
+      if (libraryMode_ == Ao3LibraryMode::REGULAR && mappedInput.wasReleased(MappedInputManager::Button::Up ) &&
           mappedInput.getHeldTime() < 500) {
         screenState = ScreenState::MANAGE_PANEL;
         managePanelRowIndex = 0;
@@ -614,7 +602,7 @@ void Ao3LibraryActivity::loop() {
         requestUpdate(true);
         return;
       }
-      if (!isBookmarksLibrary() && mappedInput.wasReleased(MappedInputManager::Button::Left) &&
+      if (libraryMode_ == Ao3LibraryMode::REGULAR && mappedInput.wasReleased(MappedInputManager::Button::Left) &&
           mappedInput.getHeldTime() < 500) {
         screenState = ScreenState::MANAGE_PANEL;
         managePanelRowIndex = 0;
@@ -708,7 +696,7 @@ void Ao3LibraryActivity::loop() {
         }
         
         // Tapping anywhere in the bottom 56px band opens the manage panel
-        if (!isBookmarksLibrary() && ty >= renderer.getScreenHeight() - 56) {
+        if (libraryMode_ == Ao3LibraryMode::REGULAR && ty >= renderer.getScreenHeight() - 56) {
           screenState = ScreenState::MANAGE_PANEL;
           managePanelRowIndex = 0;
           requestUpdate(true);
@@ -869,12 +857,10 @@ void Ao3LibraryActivity::loop() {
       if (rowHit >= 0) {
         overlayRowIndex = rowHit;
         if (nameRowHasSelection(pendingState, rowHit)) {
-          const int mark = clearMarkSize(filterRowH_[rowHit]);
+          const int mark = std::min(22, std::max(16, filterRowH_[rowHit] - 4));
           const int markX = 12 + 2;
           const int markY = filterRowY_[rowHit] + (filterRowH_[rowHit] - mark) / 2;
-          const int hitPad = 8;
-          if (tx >= markX - 4 && tx < markX + mark + hitPad &&
-              ty >= filterRowY_[rowHit] && ty < filterRowY_[rowHit] + filterRowH_[rowHit]) {
+          if (tx >= markX && tx < markX + mark && ty >= markY && ty < markY + mark) {
             const int clearRow = clearRowForName(rowHit);
             if (clearRow >= 0) overlayRowIndex = clearRow;
           }
@@ -1263,11 +1249,11 @@ void Ao3LibraryActivity::loop() {
 
     // Up/Down/Left/Right all cycle between the 2 entries
     auto cycleNext = [this] {
-      managePanelRowIndex = (managePanelRowIndex + 1) % 2;
+      managePanelRowIndex = (managePanelRowIndex + 1) % 3;
       requestUpdate(true);
     };
     auto cyclePrev = [this] {
-      managePanelRowIndex = (managePanelRowIndex + 1) % 2;
+      managePanelRowIndex = (managePanelRowIndex + 1) % 3;
       requestUpdate(true);
     };
 
@@ -1287,7 +1273,7 @@ void Ao3LibraryActivity::loop() {
     int tx = 0, ty = 0;
     if (mappedInput.wasScreenTapped(tx, ty)) {
       const auto& metrics = UITheme::getInstance().getMetrics();
-      const int panelH = 216;
+      const int panelH = 280;
       const int panelY = renderer.getScreenHeight() - panelH - metrics.buttonHintsHeight;
       
       if (ty < panelY) {
@@ -1302,6 +1288,9 @@ void Ao3LibraryActivity::loop() {
           executeManagePanel = true;
         } else if (ty >= firstRowY + 60 && ty <= firstRowY + 60 + 52) {
           managePanelRowIndex = 1;
+          executeManagePanel = true;
+        } else if (ty >= firstRowY + 120 && ty <= firstRowY + 120 + 52) {
+          managePanelRowIndex = 2;
           executeManagePanel = true;
         }
       }
@@ -1353,7 +1342,7 @@ void Ao3LibraryActivity::loop() {
           };
           startActivityForResult(std::make_unique<Ao3IndexActivity>(renderer, mappedInput, Ao3IndexMode::DIRECTORY), handler);
         }
-      } else {
+      } else if (managePanelRowIndex == 1) {
         // "AO3 Library Settings"
         screenState = ScreenState::LIBRARY;
         FilterMode oldMode = filterMode;
@@ -1372,6 +1361,8 @@ void Ao3LibraryActivity::loop() {
           requestUpdate(true);
         };
         startActivityForResult(std::make_unique<Ao3LibrarySettingsActivity>(renderer, mappedInput), handler);
+      } else {
+        activityManager.goToAo3Library(0, Ao3LibraryMode::READ);
       }
       return;
     }
@@ -1417,6 +1408,8 @@ void Ao3LibraryActivity::renderLibrary(RenderLock& lock) {
 
   // Draw Header Title (Truncate to 25 chars if fandom filter is active)
   char headerTitle[32] = "AO3 Library";
+  if (libraryMode_ == Ao3LibraryMode::BOOKMARKS) strcpy(headerTitle, "AO3 Bookmarks");
+  else if (libraryMode_ == Ao3LibraryMode::READ) strcpy(headerTitle, "AO3 Read");
   if (activeState.fandom[0] != '\0') {
     std::string cleanFandom(activeState.fandom);
     if (cleanFandom.length() > 29) {
@@ -1531,7 +1524,7 @@ void Ao3LibraryActivity::renderManagePanel() {
   const auto& metrics    = UITheme::getInstance().getMetrics();
 
   // Panel dimensions: 216px tall, anchored to bottom above the hints bar
-  const int panelH     = 216;
+  const int panelH     = 280;
   const int panelY     = screenHeight - panelH - metrics.buttonHintsHeight;
   const int margin     = 20;
   const int rowHeight  = 52;
@@ -1548,14 +1541,15 @@ void Ao3LibraryActivity::renderManagePanel() {
   renderer.drawText(UI_12_FONT_ID, margin + 12, panelY + 22, "Manage AO3 Library", true, EpdFontFamily::BOLD);
 
   // Row definitions
-  const char* rowLabels[2] = { "Index New Books", "Settings" };
-  const char* rowDescs[2]  = {
+  const char* rowLabels[3] = { "Index New Books", "Settings", "Read library" };
+  const char* rowDescs[3]  = {
     "Scan AO3 folder & find unindexed epubs",
-    "Set AO3 folder & Filter mode"
+    "Set AO3 folder & Filter mode",
+    "Fics moved to the Read index"
   };
 
   const int firstRowY = panelY + 62;
-  for (int i = 0; i < 2; i++) {
+  for (int i = 0; i < 3; i++) {
     const int rowY     = firstRowY + i * (rowHeight + rowGap);
     const bool sel     = (managePanelRowIndex == i);
 
@@ -1606,7 +1600,7 @@ void Ao3LibraryActivity::layoutFilterRows() {
 
   // Compact sheet. Do not stretch rows to fill the screen; the library stays
   // visible below the panel. Per-filter Clear rows are not given their own line.
-  const int nameH = std::max(nameLine + 10, kClearMark + 8);
+  const int nameH = nameLine + 10;
   const int clearAllH = smallLine + 6;
   const int tailH = nameLine + 10;
   const int groupGap = 4;
@@ -1656,7 +1650,7 @@ void Ao3LibraryActivity::renderFilterOverlay() {
     static const char* readingNames[3] = {"Unread", "Reading", "Finished"};
     formatTickSummary(readingBits, kReadingAll, readingNames, 3, statusBuf, sizeof(statusBuf));
   } else if (readingBits == kReadingAll) {
-    static const char* ao3Names[4] = {"WIP", "Waiting", "New ch.", "Completed"};
+    static const char* ao3Names[4] = {"WIP", "Waiting", "New ch.", "AO3 done"};
     formatTickSummary(ao3Bits, kAo3All, ao3Names, 4, statusBuf, sizeof(statusBuf));
   } else {
     strncpy(statusBuf, "Custom", sizeof(statusBuf));
@@ -1725,10 +1719,10 @@ void Ao3LibraryActivity::renderFilterOverlay() {
     int labelX = margin + 8;
     int mark = 0, markX = 0, markY = 0;
     if (showClearMark) {
-      mark = clearMarkSize(rowH);
+      mark = std::min(22, std::max(16, rowH - 4));
       markX = margin + 2;
       markY = rowY + (rowH - mark) / 2;
-      labelX = markX + mark + 10;
+      labelX = markX + mark + 8;
     }
     if (clearRow) {
       renderer.drawText(SMALL_FONT_ID, margin + 8, textY, label, true);
@@ -1791,9 +1785,9 @@ void Ao3LibraryActivity::renderStatusTicks() {
   GUI.drawHeader(renderer, Rect{0, metrics.topPadding, renderer.getScreenWidth(), metrics.headerHeight},
                  "Status");
   static const char* labels[SL_COUNT] = {
-      "Reading status", "", "Unread", "Reading", "Finished", "",
-      "AO3 completion", "", "WIP", "WIP - waiting for chapter", "WIP - new chapter available",
-      "Completed", "OK"};
+      "Reading status", "Unread", "Reading", "Finished", "",
+      "AO3 completion", "WIP", "WIP - waiting for chapter", "WIP - new chapter available",
+      "Author finished", "OK"};
   const int hintH = metrics.buttonHintsHeight > 0 ? metrics.buttonHintsHeight : kBottomArrowRaise;
   const int top = metrics.topPadding + metrics.headerHeight + 8;
   const int bottom = renderer.getScreenHeight() - hintH - 4;
@@ -1805,7 +1799,6 @@ void Ao3LibraryActivity::renderStatusTicks() {
   for (int i = 0; i < SL_COUNT; i++) {
     const int y = geom.y[i];
     const int h = geom.h[i];
-    if (i == SL_READ_PAD || i == SL_AO3_PAD) continue;
     if (i == SL_GAP) {
       const int lineY = y + h / 2;
       renderer.drawLine(margin, lineY, renderer.getScreenWidth() - margin, lineY);
@@ -2106,7 +2099,9 @@ void Ao3LibraryActivity::loadSortFilterState() {
   activeState.combine = CombineMode::ALL;
   activeState.textQuery[0] = '\0';
 
-  const char* path = "/.crosspoint/ao3SortFilterState.json";
+  const char* path = libraryMode_ == Ao3LibraryMode::BOOKMARKS ? Ao3Paths::BOOKMARKS_SORT_STATE
+                      : libraryMode_ == Ao3LibraryMode::READ ? Ao3Paths::READ_SORT_STATE
+                      : Ao3Paths::MAIN_SORT_STATE;
   if (!Storage.exists(path)) return;
 
   String json = Storage.readFile(path);
@@ -2196,7 +2191,10 @@ void Ao3LibraryActivity::saveSortFilterState() const {
 
   String json;
   serializeJson(doc, json);
-  Storage.writeFile("/.crosspoint/ao3SortFilterState.json", json);
+  const char* sortPath = libraryMode_ == Ao3LibraryMode::BOOKMARKS ? Ao3Paths::BOOKMARKS_SORT_STATE
+                         : libraryMode_ == Ao3LibraryMode::READ ? Ao3Paths::READ_SORT_STATE
+                         : Ao3Paths::MAIN_SORT_STATE;
+  Storage.writeFile(sortPath, json);
 }
 
 // ---------------------------------------------------------------------------

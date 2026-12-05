@@ -52,10 +52,13 @@ class Ao3EndOfBookActivity final : public UiListActivity {
     ROW_SERIES,
     ROW_UPDATE,
     ROW_BOOKMARK,
+    ROW_READ_INDEX,
     ROW_ARCHIVE
   };
   std::vector<ActionRow> activeRows;
-  bool isBookmarked = false;  // fic lives in /read/AO3 Bookmarks
+  bool isBookmarked = false;
+  bool inReadIndex = false;
+  bool inReadFolder = false;
   Ao3LibraryMode libraryMode = Ao3LibraryMode::REGULAR;  // the library the user came from
   bool fileMoved = false;  // bookmark toggled: any reader below still points at the old path
 

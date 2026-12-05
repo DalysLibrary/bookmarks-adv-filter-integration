@@ -470,7 +470,7 @@ void Ao3IndexActivity::tickDirDiscovery() {
     file.getName(name, sizeof(name));
 
     if (file.isDirectory()) {
-      if (name[0] != '.' && depth < 5 && strcmp(name, "System Volume Information") != 0 && strcmp(name, ".crosspoint") != 0) {
+      if (name[0] != '.' && depth < 5 && strcmp(name, "System Volume Information") != 0 && strcmp(name, ".crosspoint") != 0 && !(relDir.empty() && strcmp(name, "Read") == 0)) {
         childScratch.clear();
         if (!relDir.empty()) {
           childScratch.append(relDir);
@@ -569,7 +569,7 @@ void Ao3IndexActivity::startDirIndexing() {
       file.getName(name, sizeof(name));
 
       if (file.isDirectory()) {
-        if (name[0] != '.' && depth < 5 && strcmp(name, "System Volume Information") != 0 && strcmp(name, ".crosspoint") != 0) {
+        if (name[0] != '.' && depth < 5 && strcmp(name, "System Volume Information") != 0 && strcmp(name, ".crosspoint") != 0 && !(relDir.empty() && strcmp(name, "Read") == 0)) {
           childScratch.clear();
           if (!relDir.empty()) {
             childScratch.append(relDir);

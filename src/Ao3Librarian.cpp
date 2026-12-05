@@ -808,13 +808,14 @@ bool Ao3Librarian::scrape(const Epub& epub, bool force) {
                          std::hash<std::string>{}(epub.getPath()));
     if (meta->isCompleted) rec.flags |= kIndexMetaCompleted;
 
-    const char* dest = Ao3Paths::indexPathFor(epub.getPath());
-    if (strcmp(dest, Ao3Paths::MAIN_INDEX) == 0 &&
-        hasLiveHash(Ao3Paths::BOOKMARKS_INDEX, rec.cacheHash)) {
-        dest = Ao3Paths::BOOKMARKS_INDEX;
-    }
-    if (!writeIndexRecord(rec, dest)) {
-        return false;
+    bool wrote = false;
+    if (hasLiveHash(Ao3Paths::BOOKMARKS_INDEX, rec.cacheHash))
+        wrote = writeIndexRecord(rec, Ao3Paths::BOOKMARKS_INDEX) || wrote;
+    if (hasLiveHash(Ao3Paths::READ_INDEX, rec.cacheHash))
+        wrote = writeIndexRecord(rec, Ao3Paths::READ_INDEX) || wrote;
+    if (!wrote) {
+        const char* dest = Ao3Paths::indexPathFor(epub.getPath());
+        if (!writeIndexRecord(rec, dest)) return false;
     }
     appendTagSearch(rec.cacheHash, meta->tags);
 
@@ -1179,11 +1180,6 @@ bool Ao3Librarian::hasRoom(const char* indexPath) {
 
 namespace {
 
-const char* otherIndex(const char* indexPath) {
-    if (indexPath && strcmp(indexPath, Ao3Paths::BOOKMARKS_INDEX) == 0) return Ao3Paths::MAIN_INDEX;
-    return Ao3Paths::BOOKMARKS_INDEX;
-}
-
 bool readHeader(HalFile& f, uint16_t& recordCount) {
     char magic[4];
     uint8_t version = 0;
@@ -1312,15 +1308,15 @@ bool Ao3Librarian::tombstoneRecord(const std::string& epubPath) {
     const uint32_t targetHash = static_cast<uint32_t>(std::hash<std::string>{}(epubPath));
     const bool main = tombstoneHash(Ao3Paths::MAIN_INDEX, targetHash);
     const bool bookmarks = tombstoneHash(Ao3Paths::BOOKMARKS_INDEX, targetHash);
-    return main || bookmarks;
+    const bool read = tombstoneHash(Ao3Paths::READ_INDEX, targetHash);
+    return main || bookmarks || read;
 }
 
 bool Ao3Librarian::setRecordFinished(const std::string& epubPath, bool finished) {
-    const char* primary = Ao3Paths::indexPathFor(epubPath);
-    const char* paths[2] = {primary, otherIndex(primary)};
+    const char* paths[3] = {Ao3Paths::MAIN_INDEX, Ao3Paths::BOOKMARKS_INDEX, Ao3Paths::READ_INDEX};
     const uint32_t targetHash = static_cast<uint32_t>(std::hash<std::string>{}(epubPath));
     bool updated = false;
-    for (int pass = 0; pass < 2; ++pass) {
+    for (int pass = 0; pass < 3; ++pass) {
         const char* indexPath = paths[pass];
         if (!indexPath || !Storage.exists(indexPath)) continue;
         HalFile f = Storage.open(indexPath, O_RDWR);
@@ -1349,11 +1345,10 @@ bool Ao3Librarian::setRecordFinished(const std::string& epubPath, bool finished)
 }
 
 bool Ao3Librarian::setRecordFlag(const std::string& epubPath, uint8_t bit, bool on) {
-    const char* primary = Ao3Paths::indexPathFor(epubPath);
-    const char* paths[2] = {primary, otherIndex(primary)};
+    const char* paths[3] = {Ao3Paths::MAIN_INDEX, Ao3Paths::BOOKMARKS_INDEX, Ao3Paths::READ_INDEX};
     const uint32_t targetHash = static_cast<uint32_t>(std::hash<std::string>{}(epubPath));
     bool updated = false;
-    for (int pass = 0; pass < 2; ++pass) {
+    for (int pass = 0; pass < 3; ++pass) {
         const char* indexPath = paths[pass];
         if (!indexPath || !Storage.exists(indexPath)) continue;
         HalFile f = Storage.open(indexPath, O_RDWR);
@@ -1383,11 +1378,10 @@ bool Ao3Librarian::setRecordFlag(const std::string& epubPath, uint8_t bit, bool 
 
 bool Ao3Librarian::setRecordStatus(const std::string& epubPath, uint8_t status) {
     if (status > 5) status = 0;
-    const char* primary = Ao3Paths::indexPathFor(epubPath);
-    const char* paths[2] = {primary, otherIndex(primary)};
+    const char* paths[3] = {Ao3Paths::MAIN_INDEX, Ao3Paths::BOOKMARKS_INDEX, Ao3Paths::READ_INDEX};
     const uint32_t targetHash = static_cast<uint32_t>(std::hash<std::string>{}(epubPath));
     bool updated = false;
-    for (int pass = 0; pass < 2; ++pass) {
+    for (int pass = 0; pass < 3; ++pass) {
         const char* indexPath = paths[pass];
         if (!indexPath || !Storage.exists(indexPath)) continue;
         HalFile f = Storage.open(indexPath, O_RDWR);
@@ -1418,10 +1412,9 @@ bool Ao3Librarian::setRecordStatus(const std::string& epubPath, uint8_t status) 
 }
 
 int Ao3Librarian::getRecordFlags(const std::string& epubPath) {
-    const char* primary = Ao3Paths::indexPathFor(epubPath);
-    const char* paths[2] = {primary, otherIndex(primary)};
+    const char* paths[3] = {Ao3Paths::MAIN_INDEX, Ao3Paths::BOOKMARKS_INDEX, Ao3Paths::READ_INDEX};
     const uint32_t targetHash = static_cast<uint32_t>(std::hash<std::string>{}(epubPath));
-    for (int pass = 0; pass < 2; ++pass) {
+    for (int pass = 0; pass < 3; ++pass) {
         const char* indexPath = paths[pass];
         if (!indexPath || !Storage.exists(indexPath)) continue;
         HalFile f;

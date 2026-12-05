@@ -5,6 +5,7 @@
 #include <ArduinoJson.h>
 #include <Epub.h>
 #include <Logging.h>
+#include <cstdio>
 #include <I18n.h>
 #include "../../components/UITheme.h"
 #include "../../fontIds.h"
@@ -37,6 +38,15 @@ namespace {
     arena.resize(startPos);
     return true;
   }
+
+const char* libraryFullMessage(Ao3LibraryMode mode) {
+  static char buf[48];
+  const char* which = "AO3 library";
+  if (mode == Ao3LibraryMode::BOOKMARKS) which = "Bookmarks";
+  else if (mode == Ao3LibraryMode::READ) which = "Read library";
+  snprintf(buf, sizeof(buf), "%s full (%u books).", which, static_cast<unsigned>(MAX_LIBRARY_BOOKS));
+  return buf;
+}
 
 bool isLibraryFull(const char* indexPath = Ao3Paths::MAIN_INDEX) {
   if (!Storage.exists(indexPath)) return false;
@@ -215,7 +225,7 @@ void Ao3IndexActivity::runHeapCheck() {
 
       if (!isExistingBook) {
         state = State::ERROR;
-        errorMessage = (libraryMode_ == Ao3LibraryMode::BOOKMARKS) ? "Bookmarks full (1000 books)." : "AO3 library full (1000 books).";
+        errorMessage = libraryFullMessage(libraryMode_);
         return;
       }
     }
@@ -224,7 +234,7 @@ void Ao3IndexActivity::runHeapCheck() {
     // Directory mode: Block immediately if full (no need to waste time scanning folders)
     if (isLibraryFull(targetIndexPath())) {
       state = State::ERROR;
-      errorMessage = (libraryMode_ == Ao3LibraryMode::BOOKMARKS) ? "Bookmarks full (1000 books)." : "AO3 library full (1000 books).";
+      errorMessage = libraryFullMessage(libraryMode_);
       return;
     }
     state = State::DIR_LOAD_SETTINGS;
@@ -634,7 +644,7 @@ void Ao3IndexActivity::tickDirIndexing() {
 
   if (isLibraryFull(targetIndexPath())) {
     state = State::DIR_COMPLETE;
-    errorMessage = (libraryMode_ == Ao3LibraryMode::BOOKMARKS) ? "Bookmarks full (1000 books)." : "AO3 library full (1000 books).";
+    errorMessage = libraryFullMessage(libraryMode_);
     requestUpdate(true);
     return;
   }

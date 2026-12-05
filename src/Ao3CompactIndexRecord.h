@@ -28,8 +28,9 @@ constexpr uint16_t MAX_LIBRARY_BOOKS = 2500;
 #else
 constexpr uint16_t MAX_LIBRARY_BOOKS = 1000;
 #endif
-// Official AvesO3 1.6.1 Bookmarks Library: independent, unchanged 1000-book cap.
-constexpr uint16_t MAX_BOOKMARK_BOOKS = 1000;
+// Bookmarks and Read use the same cap as the main library. A smaller
+// bookmarks cap made a full main index look corrupt.
+constexpr uint16_t MAX_BOOKMARK_BOOKS = MAX_LIBRARY_BOOKS;
 constexpr uint32_t INDEX_HEADER_SIZE = 12;
 
 inline uint32_t offsetOf(uint16_t i) {

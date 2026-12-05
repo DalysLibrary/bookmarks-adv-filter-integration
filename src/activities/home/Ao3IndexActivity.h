@@ -74,8 +74,9 @@ class Ao3IndexActivity final : public Activity, private UiAppHost {
     if (mode == Ao3IndexMode::SINGLE) {
       return Ao3Paths::indexPathFor(targetPath);
     }
-    return (libraryMode_ == Ao3LibraryMode::BOOKMARKS) ? Ao3Paths::BOOKMARKS_INDEX
-                                                        : Ao3Paths::MAIN_INDEX;
+    if (libraryMode_ == Ao3LibraryMode::BOOKMARKS) return Ao3Paths::BOOKMARKS_INDEX;
+    if (libraryMode_ == Ao3LibraryMode::READ) return Ao3Paths::READ_INDEX;
+    return Ao3Paths::MAIN_INDEX;
   }
 
   void runHeapCheck();

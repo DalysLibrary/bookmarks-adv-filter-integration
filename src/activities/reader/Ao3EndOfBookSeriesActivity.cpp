@@ -8,6 +8,7 @@
 #include <new>
 
 #include "../../Ao3Librarian.h"
+#include "../../Ao3Paths.h"
 #include "../../fontIds.h"
 #include "../../MappedInputManager.h"
 #include "../../components/UITheme.h"
@@ -30,39 +31,44 @@ void Ao3EndOfBookSeriesActivity::onEnter() {
 
 void Ao3EndOfBookSeriesActivity::loadViewEntries() {
   viewEntries.clear();
-  const char* indexPath = "/.crosspoint/ao3_library_index.bin";
-  if (!Storage.exists(indexPath)) return;
+  const char* indexes[] = {Ao3Paths::MAIN_INDEX, Ao3Paths::BOOKMARKS_INDEX, Ao3Paths::READ_INDEX};
+  for (const char* indexPath : indexes) {
+    if (!Storage.exists(indexPath)) continue;
+    HalFile f;
+    if (!Storage.openFileForRead("AO3S", indexPath, f)) continue;
 
-  HalFile f;
-  if (!Storage.openFileForRead("AO3S", indexPath, f)) return;
+    char     magic[4];
+    uint8_t  version;
+    uint16_t recordCount;
+    uint32_t nextSequence;
+    uint8_t  reserved;
 
-  char     magic[4];
-  uint8_t  version;
-  uint16_t recordCount;
-  uint32_t nextSequence;
-  uint8_t  reserved;
+    const bool readOk =
+        f.read(magic, 4) == 4 &&
+        f.read(&version, 1) == 1 &&
+        f.read((uint8_t*)&recordCount, 2) == 2 &&
+        f.read((uint8_t*)&nextSequence, 4) == 4 &&
+        f.read(&reserved, 1) == 1;
 
-  const bool readOk =
-      f.read(magic, 4) == 4 &&
-      f.read(&version, 1) == 1 &&
-      f.read((uint8_t*)&recordCount, 2) == 2 &&
-      f.read((uint8_t*)&nextSequence, 4) == 4 &&
-      f.read(&reserved, 1) == 1;
+    if (!readOk || memcmp(magic, "AO3X", 4) != 0 || version != 1 || recordCount > MAX_LIBRARY_BOOKS) {
+      f.close();
+      continue;
+    }
 
-  if (!readOk || memcmp(magic, "AO3X", 4) != 0 || version != 1 || recordCount > MAX_LIBRARY_BOOKS) {
+    CompactIndexRecord rec;
+    for (uint16_t i = 0; i < recordCount; i++) {
+      if (f.read((uint8_t*)&rec, sizeof(rec)) != sizeof(rec)) break;
+      if (rec.flags & 0x01) continue;
+      if (fnv1a(rec.seriesName) != seriesHash_) continue;
+      bool seen = false;
+      for (const ViewEntry& existing : viewEntries) {
+        if (existing.cacheHash == rec.cacheHash) { seen = true; break; }
+      }
+      if (!seen) viewEntries.push_back(buildViewEntry(rec));
+      yield();
+    }
     f.close();
-    return;
   }
-
-  CompactIndexRecord rec;
-  for (uint16_t i = 0; i < recordCount; i++) {
-    if (f.read((uint8_t*)&rec, sizeof(rec)) != sizeof(rec)) break;
-    if (rec.flags & 0x01) continue;                     // tombstone
-    if (fnv1a(rec.seriesName) != seriesHash_) continue;  // different series
-    viewEntries.push_back(buildViewEntry(rec));
-    yield();
-  }
-  f.close();
 
   // Always sort by series part ascending
   std::sort(viewEntries.begin(), viewEntries.end(), [](const ViewEntry& a, const ViewEntry& b) {

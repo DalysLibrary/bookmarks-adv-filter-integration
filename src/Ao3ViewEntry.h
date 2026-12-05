@@ -21,9 +21,8 @@ inline uint32_t fnv1a(const char* str) {
  *        from ao3_library_index.bin at library startup.
  *
  * 49 bytes packed (pragma pack 1).
- * The user's PSRAM enhancement permits 49 × 2500 = 122.5 KB for the main
- * AO3 Library. Non-PSRAM main-library builds and the official Bookmarks
- * Library each retain their independent 1000-book cap (49 KB per view).
+ * Every AO3 index uses MAX_LIBRARY_BOOKS: 2500 on PSRAM, 1000 otherwise.
+ * One open library view is 49 bytes times that cap.
  *
  * filterBits: bits 0-2 reading status and bit 3 AO3-completed.
  */

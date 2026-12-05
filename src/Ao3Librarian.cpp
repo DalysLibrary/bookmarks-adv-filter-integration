@@ -17,10 +17,8 @@
 namespace {
 
 uint16_t indexCapacity(const char* indexPath) {
-  const char* bookmarkIndex = Ao3Paths::indexPathFor(Ao3Paths::BOOKMARKS_PREFIX);
-  return indexPath && bookmarkIndex && strcmp(indexPath, bookmarkIndex) == 0
-             ? MAX_BOOKMARK_BOOKS
-             : MAX_LIBRARY_BOOKS;
+  (void)indexPath;
+  return MAX_LIBRARY_BOOKS;
 }
 
 /**
@@ -1667,9 +1665,7 @@ bool Ao3Librarian::rebuildTagSearch() {
     };
 
     if (!collectLive("/.crosspoint/ao3_library_index.bin")) return false;
-    // The official 1.6.1 Bookmarks Library owns a second binary index. Derive
-    // its path through the official router rather than duplicating its name.
-    if (!collectLive(Ao3Paths::indexPathFor(Ao3Paths::BOOKMARKS_PREFIX))) return false;
+    if (!collectLive(Ao3Paths::BOOKMARKS_INDEX)) return false;
     std::sort(live.begin(), live.end());
     live.erase(std::unique(live.begin(), live.end()), live.end());
 

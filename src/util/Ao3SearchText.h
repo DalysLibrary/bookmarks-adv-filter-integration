@@ -19,12 +19,9 @@ namespace ao3text {
 
 constexpr const char* kSearchTextPath = "/.crosspoint/ao3_tag_text.tsv";
 constexpr size_t kMaxLineBytes = 900;   // longer lines are ignored (path up to 255 + tags up to 480 fit easily)
-// The TSV is shared by the main and Bookmarks libraries in Beta 1, while each
-// binary index keeps its own independent capacity. Allow one row per possible
-// book across both indexes, plus a quarter for duplicate lines that resolveHits
-// removes. This does not raise either library's own capacity.
-constexpr size_t kSearchBookCapacity =
-    static_cast<size_t>(MAX_LIBRARY_BOOKS) + static_cast<size_t>(MAX_BOOKMARK_BOOKS);
+// One row per book in the main, Bookmarks, and Read indexes. All three use
+// MAX_LIBRARY_BOOKS. The extra quarter covers duplicate lines that resolveHits removes.
+constexpr size_t kSearchBookCapacity = static_cast<size_t>(MAX_LIBRARY_BOOKS) * 3;
 constexpr size_t kMaxHits = kSearchBookCapacity + kSearchBookCapacity / 4;
 
 // ---- parts that need no storage (also unit tested on a PC) ----------------------------------------------------

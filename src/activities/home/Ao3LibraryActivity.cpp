@@ -311,7 +311,7 @@ const char* Ao3LibraryActivity::activeIndexPath() const {
 }
 
 uint16_t Ao3LibraryActivity::activeLibraryCapacity() const {
-  return isBookmarksLibrary() ? MAX_BOOKMARK_BOOKS : MAX_LIBRARY_BOOKS;
+  return MAX_LIBRARY_BOOKS;
 }
 
 void Ao3LibraryActivity::onEnter() {

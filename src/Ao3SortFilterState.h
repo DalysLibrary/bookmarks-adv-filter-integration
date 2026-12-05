@@ -26,8 +26,8 @@ struct SortFilterState {
     bool     ascending = true;
     uint64_t titleInitials = 0;
     uint64_t authorInitials = 0;
-    uint8_t  statusMask = 0;        // bits 0-4: Unread, Reading, Finished, Waiting, New Chapter
-    uint8_t  publicationMask = 0;   // bit 0 WIP, bit 1 Completed in AO3
+    uint8_t  statusMask = 0x1F;      // bits 0-4 all on: Unread, Reading, Finished, Waiting, New Chapter. Untick hides that one.
+    uint8_t  publicationMask = 0x03; // bit 0 still being written, bit 1 author finished. Both on means no AO3 filter.
     CombineMode combine = CombineMode::ALL;
     char     textQuery[32] = {};
     // Compatibility fields required by Ao3FilterPanel (advanced search UI).

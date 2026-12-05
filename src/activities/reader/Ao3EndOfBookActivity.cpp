@@ -21,6 +21,7 @@
 #include "../home/Ao3LibraryActivity.h"
 #include "activities/Ao3PageQrActivity.h"
 #include "activities/Ao3ArchiveHelper.h"
+#include "Ao3Paths.h"
 #include "activities/util/ConfirmationActivity.h"
 
 #include <FreeInkUIIcon.h>
@@ -129,6 +130,10 @@ Ao3EndOfBookActivity::Ao3EndOfBookActivity(GfxRenderer& renderer, MappedInputMan
 
 void Ao3EndOfBookActivity::buildActiveRows() {
   activeRows.clear();
+  isBookmarked = Ao3Paths::isInBookmarks(bookPath);
+  libraryMode = isBookmarked ? Ao3LibraryMode::BOOKMARKS : Ao3LibraryMode::REGULAR;
+  // Bookmarks live under /read too, so only the plain read folder counts as archived.
+  const bool archived = Ao3ArchiveHelper::isInReadFolder(bookPath) && !isBookmarked;
   activeRows.push_back(ROW_GO_HOME);
   activeRows.push_back(ROW_AO3_PAGE);
   if (!seriesName.empty()) {
@@ -137,9 +142,15 @@ void Ao3EndOfBookActivity::buildActiveRows() {
   if (!isCompleted) {
     activeRows.push_back(ROW_UPDATE);
   }
-  if (!Ao3ArchiveHelper::isInReadFolder(bookPath)) {
-    activeRows.push_back(ROW_ARCHIVE);
+  if (!archived) {
+    activeRows.push_back(ROW_BOOKMARK);
+    activeRows.push_back(ROW_ARCHIVE);  // greyed out while bookmarked
   }
+}
+
+bool Ao3EndOfBookActivity::isRowEnabled(int index) const {
+  // Archive is unavailable while bookmarked: both live under /read.
+  return !(activeRows[index] == ROW_ARCHIVE && isBookmarked);
 }
 
 void Ao3EndOfBookActivity::loadBookInfo() {
@@ -214,6 +225,7 @@ void Ao3EndOfBookActivity::buildScreen(UiScreen& uiScreen) {
       case ROW_AO3_PAGE: return fui::bitmapFromIcon(icon_ao3_page_32);
       case ROW_SERIES:   return fui::bitmapFromIcon(icon_series_fic_32);
       case ROW_UPDATE:   return fui::bitmapFromIcon(icon_update_fic_32);
+      case ROW_BOOKMARK: return fui::bitmapFromIcon(isBookmarked ? icon_bookmarkremove_fic_32 : icon_bookmark_fic_32);
       case ROW_ARCHIVE:  return fui::bitmapFromIcon(icon_archive_fic_32);
     }
     return {};
@@ -276,6 +288,7 @@ void Ao3EndOfBookActivity::buildScreen(UiScreen& uiScreen) {
       case ROW_AO3_PAGE: return "AO3 Page";
       case ROW_SERIES:   return "Series";
       case ROW_UPDATE:   return "Update";
+      case ROW_BOOKMARK: return isBookmarked ? "Remove B." : "Bookmark";
       case ROW_ARCHIVE:  return "Archive";
       case ROW_GO_HOME:  return "Go Home";
     }
@@ -337,9 +350,11 @@ void Ao3EndOfBookActivity::buildScreen(UiScreen& uiScreen) {
 
   for (int i = 0; i < count; i++) {
     const fui::Rect btnRect{startX, btnY, btnWidth, BUTTON_HEIGHT};
+    const bool enabled = isRowEnabled(i);
     // Touch: register the button's hit area; a tap arrives as ACTION_ROW with
     // value = i and the base class selects the row and calls activateIndex().
-    uiScreen.frame().hit(btnRect, ACTION_ROW, static_cast<int16_t>(i), fui::InputTouch);
+    // Disabled rows get no hit area.
+    if (enabled) uiScreen.frame().hit(btnRect, ACTION_ROW, static_cast<int16_t>(i), fui::InputTouch);
 
     const fui::BoxStyle& box = (i == nav.selected) ? buttonStyles.selected : buttonStyles.normal;
     target.fill(btnRect, box.background, box.radius);
@@ -354,6 +369,12 @@ void Ao3EndOfBookActivity::buildScreen(UiScreen& uiScreen) {
                              static_cast<int16_t>(btnRect.width - textOffset - 4), btnRect.height};
     target.text(textRect, labelFor(i), buttonText);
 
+    if (!enabled) {
+      for (int py = btnRect.y; py < btnRect.y + btnRect.height; py++)
+        for (int px = btnRect.x; px < btnRect.x + btnRect.width; px++)
+          if ((px + py) % 2 == 0) renderer.drawPixel(px, py, false);
+    }
+
     btnY = static_cast<int16_t>(btnY + BUTTON_HEIGHT + BUTTON_GAP);
   }
 }
@@ -367,7 +388,12 @@ void Ao3EndOfBookActivity::stepSelection(int delta) {
   if (count <= 0) return;
   {
     RenderLock lock(*this);  // the render task reads nav while building the screen
-    nav.selected = (nav.selected + delta % count + count) % count;
+    int next = nav.selected;
+    for (int n = 0; n < count; n++) {
+      next = (next + delta % count + count) % count;
+      if (isRowEnabled(next)) break;
+    }
+    nav.selected = next;
   }
   requestUpdate(true);
 }
@@ -394,6 +420,8 @@ bool Ao3EndOfBookActivity::handleButtons() {
   if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
     if (backHoldHandled) {  // the hold already acted; swallow the release
       backHoldHandled = false;
+    } else if (fileMoved) {
+      returnToLibraryOrBrowser();  // a reader below would still point at the old path
     } else {
       finish();
     }
@@ -441,10 +469,6 @@ void Ao3EndOfBookActivity::activateIndex(int index) {
               Storage.removeDir((cachePath + "/sections").c_str());
               Storage.removeDir((cachePath + "/html").c_str());
 
-              MARKED_FOR_LATER_STORE.loadFromFile();
-              MARKED_FOR_LATER_STORE.removeByPath(path);
-              MARKED_FOR_LATER_STORE.clearEntries();
-
               int firstNewChapter = spineCount;
               if (afterword && spineCount > 0) {
                 firstNewChapter -= 1;
@@ -469,7 +493,38 @@ void Ao3EndOfBookActivity::activateIndex(int index) {
       break;
     }
 
+    case ROW_BOOKMARK: {
+      const bool wasBookmarked = isBookmarked;
+      std::string newPath;
+      {
+        RenderLock lock(*this);
+        GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
+        newPath = wasBookmarked ? Ao3ArchiveHelper::restoreBookmark(bookPath)
+                                : Ao3ArchiveHelper::bookmarkFic(bookPath);
+        if (!newPath.empty()) {
+          GUI.drawPopup(renderer, wasBookmarked ? "Bookmark Removed" : "Fic Bookmarked");
+          delay(800);
+          bookPath = newPath;
+          fileMoved = true;
+          buildActiveRows();
+        }
+      }
+      if (newPath.empty()) {
+        startActivityForResult(
+            std::make_unique<ConfirmationActivity>(
+                renderer, mappedInput,
+                wasBookmarked ? "Cannot Remove Bookmark" : "Cannot Bookmark",
+                wasBookmarked ? "Check your AO3 folder setting and library space."
+                              : "The fic must be indexed and the bookmark list not full."),
+            [this](const ActivityResult&) { requestUpdate(true); });
+        break;
+      }
+      requestUpdate(true);
+      break;
+    }
+
     case ROW_ARCHIVE: {
+      if (!isRowEnabled(index)) break;
       // Same flow as "Move to Read Folder" in BookActionActivity.
       auto handler = [this](const ActivityResult& res) {
         if (res.isCancelled) {
@@ -518,7 +573,7 @@ void Ao3EndOfBookActivity::returnToLibraryOrBrowser() {
   if (dashboardReturnTab >= 0) {
     activityManager.goToRecentBooks(dashboardReturnTab, dashboardReturnIndex, bookPath);
   } else if (ao3LibraryReturnIndex >= 0) {
-    activityManager.goToAo3Library(static_cast<size_t>(ao3LibraryReturnIndex));
+    activityManager.goToAo3Library(static_cast<size_t>(ao3LibraryReturnIndex), libraryMode);
   } else {
     activityManager.goToFileBrowser(bookPath);
   }

@@ -128,9 +128,6 @@ void EpubReaderMenuActivity::activateIndex(const int index) {
   }
 
   if (selectedAction == MenuAction::CYCLE_STATUS) {
-    // Status is locked while Marked for Later (same rule as BookActionActivity).
-    if (currentStatus == BookStatus::MARKED_FOR_LATER) return;
-
     const char* labels[kSelectableStatusCount];  // show() copies these immediately
     for (int i = 0; i < kSelectableStatusCount; i++) {
       labels[i] = getStatusLabel(kSelectableStatuses[i]);

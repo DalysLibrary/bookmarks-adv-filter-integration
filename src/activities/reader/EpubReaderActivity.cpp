@@ -316,11 +316,6 @@ void EpubReaderActivity::openReaderMenu() {
                                  AO3_WIPS_STORE.removeBook(bookPath);
                                  AO3_WIPS_STORE.clearEntries();
                                }
-                               if (menu.status != BookStatus::READING && menu.status != BookStatus::MARKED_FOR_LATER) {
-                                 MARKED_FOR_LATER_STORE.loadFromFile();
-                                 MARKED_FOR_LATER_STORE.removeByPath(bookPath);
-                                 MARKED_FOR_LATER_STORE.clearEntries();
-                               }
                              }
                            }
 
@@ -1573,9 +1568,6 @@ bool EpubReaderActivity::saveProgress(int spineIndex, int currentPage, int pageC
           AO3_WIPS_STORE.loadFromFile();
           AO3_WIPS_STORE.addBook(bookPath, epub->getTitle(), epub->getAuthor());
           AO3_WIPS_STORE.clearEntries();
-          MARKED_FOR_LATER_STORE.loadFromFile();
-          MARKED_FOR_LATER_STORE.removeByPath(bookPath);
-          MARKED_FOR_LATER_STORE.clearEntries();
         } else {
           currentStatus = BookStatus::FINISHED;
           NEW_CHAPTERS_STORE.loadFromFile();
@@ -1584,9 +1576,6 @@ bool EpubReaderActivity::saveProgress(int spineIndex, int currentPage, int pageC
           AO3_WIPS_STORE.loadFromFile();
           AO3_WIPS_STORE.removeBook(bookPath);
           AO3_WIPS_STORE.clearEntries();
-          MARKED_FOR_LATER_STORE.loadFromFile();
-          MARKED_FOR_LATER_STORE.removeByPath(bookPath);
-          MARKED_FOR_LATER_STORE.clearEntries();
           if (epub->hasAo3Info() && !ao3FinishedRecordWritten) {
             ao3FinishedRecordWritten = true;
             Ao3Librarian::setRecordFinished(bookPath, true);

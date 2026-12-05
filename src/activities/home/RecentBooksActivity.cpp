@@ -460,15 +460,21 @@ void RecentBooksActivity::drawFooter() {
 // ---------------------------------------------------------------------------
 
 void RecentBooksActivity::revertMarkedForLaterStatus(const std::string& path) {
+  // New marks do not replace the reading status. Only a legacy status value of
+  // Marked for Later is put back to Unread when the mark is removed.
   const std::string cachePath = "/.crosspoint/epub_" + std::to_string(std::hash<std::string>{}(path));
   const std::string progressPath = cachePath + "/progress.bin";
 
   uint8_t data[11] = {0};
   HalFile f;
+  int n = 0;
   if (Storage.openFileForRead("RBA", progressPath, f)) {
-    f.read(data, 10);
+    n = f.read(data, 11);
     f.close();
   }
+  const uint8_t status = (n >= 11) ? data[10] : (n == 7 ? data[6] : 0);
+  if (status != static_cast<uint8_t>(BookStatus::MARKED_FOR_LATER)) return;
+  data[10] = static_cast<uint8_t>(BookStatus::START);
   if (Storage.openFileForWrite("RBA", progressPath, f)) {
     f.write(data, 11);
     f.close();

@@ -109,8 +109,8 @@ class Ao3LibraryActivity final : public Activity, private UiAppHost {
   int overlayBottom_ = 368;
   int overlayRow0Y_ = 90;
   int overlayRowPitch_ = 32;
-  int filterRowY_[16] = {};
-  int filterRowH_[16] = {};
+  int filterRowY_[18] = {};
+  int filterRowH_[18] = {};
   int letterRow = 0;
   int letterCol = 0;
   bool letterForTitle = true;

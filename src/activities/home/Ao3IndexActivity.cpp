@@ -10,6 +10,8 @@
 #include "../../components/UITheme.h"
 #include "../../fontIds.h"
 #include "../../Ao3LibraryQuery.h"
+#include "../../Ao3Paths.h"
+#include "../../RecentBooksStore.h"
 
 namespace {
 
@@ -37,6 +39,50 @@ namespace {
     outRel.assign(arena.data() + startPos, endPos - startPos);
     arena.resize(startPos);
     return true;
+  }
+
+  bool isAo3Publisher(const std::string& pub) {
+    std::string lower = pub;
+    std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
+    return lower == "archive of our own" || lower.find("archiveofourown") != std::string::npos;
+  }
+
+  // /AO3/Author/Book.epub -> /Skipped AO3/Author/Book.epub. Empty if src is not inside the AO3 folder.
+  std::string moveToSkippedAo3(const std::string& src, const std::string& ao3Folder) {
+    std::string root = ao3Folder;
+    while (root.size() > 1 && root.back() == '/') root.pop_back();
+    if (root.empty() || root == "/" || src.size() <= root.size() + 1 ||
+        src.compare(0, root.size(), root) != 0 || src[root.size()] != '/') {
+      return "";
+    }
+    const std::string rel = src.substr(root.size() + 1);
+    const std::string archiveRoot = "/Skipped AO3";
+    const size_t slash = rel.rfind('/');
+    const std::string dstDir = (slash == std::string::npos) ? archiveRoot : archiveRoot + "/" + rel.substr(0, slash);
+    Storage.mkdir(dstDir.c_str(), true);
+
+    std::string dst = archiveRoot + "/" + rel;
+    if (Storage.exists(dst.c_str())) {
+      const std::string filename = (slash == std::string::npos) ? rel : rel.substr(slash + 1);
+      const size_t dot = filename.rfind('.');
+      const std::string base = (dot == std::string::npos) ? filename : filename.substr(0, dot);
+      const std::string ext = (dot == std::string::npos) ? "" : filename.substr(dot);
+      const std::string dirPrefix = dstDir + "/";
+      int suffix = 2;
+      do {
+        dst = dirPrefix + base + " (" + std::to_string(suffix) + ")" + ext;
+        suffix++;
+      } while (Storage.exists(dst.c_str()) && suffix < 100);
+    }
+    if (!Storage.rename(src.c_str(), dst.c_str())) return "";
+
+    const std::string oldCache =
+        "/.crosspoint/epub_" + std::to_string(static_cast<uint32_t>(std::hash<std::string>{}(src)));
+    const std::string newCache =
+        "/.crosspoint/epub_" + std::to_string(static_cast<uint32_t>(std::hash<std::string>{}(dst)));
+    if (Storage.exists(oldCache.c_str())) Storage.rename(oldCache.c_str(), newCache.c_str());
+    RECENT_BOOKS.updatePath(src, dst, oldCache, newCache);
+    return dst;
   }
 
 const char* libraryFullMessage(Ao3LibraryMode mode) {
@@ -147,6 +193,8 @@ bool Ao3IndexActivity::handleConfirm() {
     if (state == State::DIR_DISCOVERY_CONFIRM) {
       successCount = 0;
       failureCount = 0;
+      repositorySkipCount = 0;
+      movedSkipCount = 0;
       failedBooks.clear();
       failedHashes.clear();
     }
@@ -364,6 +412,17 @@ void Ao3IndexActivity::loop() {
 }
 
 void Ao3IndexActivity::tickSingleSniffing() {
+  if (ao3Folder.empty()) loadSettings();
+  if (libraryMode_ == Ao3LibraryMode::REGULAR) {
+    const uint32_t hash = static_cast<uint32_t>(std::hash<std::string>{}(targetPath));
+    if (Ao3Librarian::hasLiveHash(Ao3Paths::READ_INDEX, hash)) {
+      state = State::ERROR;
+      errorMessage = "Already in AO3 Repository";
+      requestUpdate(true);
+      return;
+    }
+  }
+
   std::string pub;
   {
     RenderLock lock;
@@ -378,6 +437,9 @@ void Ao3IndexActivity::tickSingleSniffing() {
 
   if (pubLower == "archive of our own" || pubLower.find("archiveofourown") != std::string::npos) {
     state = State::SINGLE_SCRAPING;
+  } else if (libraryMode_ == Ao3LibraryMode::REGULAR && !moveToSkippedAo3(targetPath, ao3Folder).empty()) {
+    state = State::ERROR;
+    errorMessage = "Not an AO3 book. Moved to Skipped AO3.";
   } else {
     state = State::ERROR;
     errorMessage = "Not an AO3 book (publisher: " + (pub.empty() ? "Unknown" : pub) + ")";
@@ -652,6 +714,30 @@ void Ao3IndexActivity::tickDirIndexing() {
   // Move the path out and immediately free its heap buffer.
   std::string filePath = std::move(pendingBooks[currentBookIndex]);
   pendingBooks[currentBookIndex].shrink_to_fit();
+
+  if (libraryMode_ == Ao3LibraryMode::REGULAR) {
+    const uint32_t hash = static_cast<uint32_t>(std::hash<std::string>{}(filePath));
+    if (Ao3Librarian::hasLiveHash(Ao3Paths::READ_INDEX, hash)) {
+      repositorySkipCount++;
+      currentBookIndex++;
+      requestUpdate(true);
+      return;
+    }
+    std::string pub;
+    {
+      RenderLock lock;
+      GfxRenderer::FrameBufferLoan loan(renderer);
+      Epub sniffed(filePath, "/.crosspoint");
+      pub = sniffed.sniffPublisher();
+    }
+    if (!isAo3Publisher(pub) && !moveToSkippedAo3(filePath, ao3Folder).empty()) {
+      movedSkipCount++;
+      currentBookIndex++;
+      requestUpdate(true);
+      return;
+    }
+  }
+
   LOG_INF("AO3I", "pre  #%u maxAlloc=%u free=%u", (unsigned)currentBookIndex,
           (unsigned)ESP.getMaxAllocHeap(), (unsigned)ESP.getFreeHeap());
 
@@ -776,6 +862,14 @@ void Ao3IndexActivity::render(RenderLock&& lock) {
 
     sprintf(buf, "%zu succeeded, %zu failed", successCount, failureCount);
     renderer.drawCenteredText(SMALL_FONT_ID, pageHeight / 2 + 10, buf);
+    if (repositorySkipCount > 0) {
+      sprintf(buf, "%zu already in AO3 Repository", repositorySkipCount);
+      renderer.drawCenteredText(SMALL_FONT_ID, pageHeight / 2 + 34, buf);
+    }
+    if (movedSkipCount > 0) {
+      sprintf(buf, "%zu moved to Skipped AO3", movedSkipCount);
+      renderer.drawCenteredText(SMALL_FONT_ID, pageHeight / 2 + (repositorySkipCount > 0 ? 58 : 34), buf);
+    }
 
     if (!mappedInput.hasTouch()) {
       const auto labels = mappedInput.mapLabels("Cancel", "Continue", "", "");
@@ -796,6 +890,14 @@ void Ao3IndexActivity::render(RenderLock&& lock) {
     char buf[128];
     sprintf(buf, "%zu book/s processed (%zu succeeded, %zu failed).", successCount + failureCount, successCount, failureCount);
     renderer.drawCenteredText(SMALL_FONT_ID, pageHeight / 2 + 10, buf);
+    if (repositorySkipCount > 0) {
+      sprintf(buf, "%zu already in AO3 Repository", repositorySkipCount);
+      renderer.drawCenteredText(SMALL_FONT_ID, pageHeight / 2 + 34, buf);
+    }
+    if (movedSkipCount > 0) {
+      sprintf(buf, "%zu moved to Skipped AO3", movedSkipCount);
+      renderer.drawCenteredText(SMALL_FONT_ID, pageHeight / 2 + (repositorySkipCount > 0 ? 58 : 34), buf);
+    }
 
     if (!mappedInput.hasTouch()) {
       const auto labels = mappedInput.mapLabels("", "Done", "", "");

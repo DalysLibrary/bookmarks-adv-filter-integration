@@ -58,6 +58,8 @@ class Ao3IndexActivity final : public Activity, private UiAppHost {
   size_t batchCount = 0;
   size_t successCount = 0;
   size_t failureCount = 0;
+  size_t repositorySkipCount = 0;
+  size_t movedSkipCount = 0;
   size_t unindexedCount = 0;
   std::vector<std::string> failedBooks;
   std::vector<uint32_t> failedHashes;  // exclusion only, uncapped

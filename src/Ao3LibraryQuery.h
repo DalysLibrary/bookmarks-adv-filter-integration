@@ -7,11 +7,14 @@
 #include "Ao3CompactIndexRecord.h"
 
 // Index flags. Bit 0 and bit 1 are the existing tombstone and finished marks.
-// Bit 2 is deliberately unused.
+// Bit 2 (kIndexHeld) marks a main-index slot that must stay empty: the fic
+// is a member of another index and the file was not moved. The slot is not
+// free, and a folder scan must not add the fic again.
 // Bit 3 caches AO3 publication completion and bits 4-6 hold BookStatus 0-5.
 // Bit 7 remains unused.
 constexpr uint8_t kIndexTombstone = 0x01;
 constexpr uint8_t kIndexFinished = 0x02;
+constexpr uint8_t kIndexHeld = 0x04;
 constexpr uint8_t kIndexMetaCompleted = 0x08;
 constexpr uint8_t kIndexStatusShift = 4;
 constexpr uint8_t kIndexStatusMask = 0x70;

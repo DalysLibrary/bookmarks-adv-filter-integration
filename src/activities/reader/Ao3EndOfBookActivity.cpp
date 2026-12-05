@@ -131,6 +131,10 @@ Ao3EndOfBookActivity::Ao3EndOfBookActivity(GfxRenderer& renderer, MappedInputMan
 void Ao3EndOfBookActivity::buildActiveRows() {
   activeRows.clear();
   isBookmarked = Ao3Paths::isInBookmarks(bookPath);
+  if (!isBookmarked) {
+    const uint32_t pathHash = static_cast<uint32_t>(std::hash<std::string>{}(bookPath));
+    isBookmarked = Ao3Librarian::hasLiveHash(Ao3Paths::BOOKMARKS_INDEX, pathHash);
+  }
   libraryMode = isBookmarked ? Ao3LibraryMode::BOOKMARKS : Ao3LibraryMode::REGULAR;
   // Bookmarks live under /read too, so only the plain read folder counts as archived.
   const bool archived = Ao3ArchiveHelper::isInReadFolder(bookPath) && !isBookmarked;
@@ -144,7 +148,6 @@ void Ao3EndOfBookActivity::buildActiveRows() {
   }
   if (!archived) {
     activeRows.push_back(ROW_BOOKMARK);
-    activeRows.push_back(ROW_ARCHIVE);  // greyed out while bookmarked
   }
 }
 
@@ -504,8 +507,10 @@ void Ao3EndOfBookActivity::activateIndex(int index) {
         if (!newPath.empty()) {
           GUI.drawPopup(renderer, wasBookmarked ? "Bookmark Removed" : "Fic Bookmarked");
           delay(800);
-          bookPath = newPath;
-          fileMoved = true;
+          if (newPath != bookPath) {
+            bookPath = newPath;
+            fileMoved = true;
+          }
           buildActiveRows();
         }
       }

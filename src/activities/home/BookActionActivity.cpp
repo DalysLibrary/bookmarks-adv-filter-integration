@@ -84,7 +84,7 @@ int BookActionActivity::logicalRow(int visual) const {
   if (hasAo3LibraryInfo && isInSeries) { if (visual == idx) return 7; idx++; } // Open AO3 Series
   if (isEpub && !isAlreadyArchived && !isBookmarked) { if (visual == idx) return 2; idx++; } // Index Book
   if (hasAo3LibraryInfo && !isAlreadyArchived) { if (visual == idx) return 8; idx++; } // Bookmark / Remove Bookmark
-  if (hasAo3LibraryInfo && !isBookmarked) { if (visual == idx) return 3; idx++; } // Move to Read Folder / Restore
+  if (hasAo3LibraryInfo && isAlreadyArchived) { if (visual == idx) return 3; idx++; } // Restore to AO3 Library
   if (visual == idx)     return 4;                               // Delete
   return -1;
 }
@@ -105,7 +105,7 @@ int BookActionActivity::listCount() const {
   if (hasAo3LibraryInfo && isInSeries) n++; // Open AO3 Series
   if (isEpub && !isAlreadyArchived && !isBookmarked) n++;  // Index Book
   if (hasAo3LibraryInfo && !isAlreadyArchived) n++;  // Bookmark / Remove Bookmark
-  if (hasAo3LibraryInfo && !isBookmarked) n++;  // Move to Read Folder / Restore
+  if (hasAo3LibraryInfo && isAlreadyArchived) n++;  // Restore to AO3 Library
   return n;
 }
 
@@ -141,6 +141,13 @@ void BookActionActivity::onEnter() {
     }
   }
   isAlreadyArchived = Ao3ArchiveHelper::isInReadFolder(filePath);
+  isBookmarked = Ao3Paths::isInBookmarks(filePath);
+  if (!isBookmarked) {
+    const uint32_t pathHash = static_cast<uint32_t>(std::hash<std::string>{}(filePath));
+    isBookmarked = Ao3Librarian::hasLiveHash(Ao3Paths::BOOKMARKS_INDEX, pathHash);
+  }
+  // A bookmarked file under /read is the old move. It is not a plain archive.
+  if (isBookmarked) isAlreadyArchived = false;
   isEpub = FsHelpers::hasEpubExtension(filePath);
   isXtc  = FsHelpers::hasXtcExtension(filePath);
   
@@ -187,7 +194,7 @@ void BookActionActivity::buildScreen(UiScreen& uiScreen) {
       case 0: rowTitles[i] = "Book Status: "; rowTitles[i] += getStatusLabel(currentStatus); break;
       case 1: rowTitles[i] = isMarkedForLater ? "Remove from Later List" : "Mark for Later"; break;
       case 2: rowTitles[i] = hasAo3LibraryInfo ? "Reindex Book" : "Index Book"; break;
-      case 3: rowTitles[i] = isAlreadyArchived ? "Restore to AO3 Library" : "Move to Read Folder"; break;
+      case 3: rowTitles[i] = "Restore to AO3 Library"; break;
       case 4: rowTitles[i] = tr(STR_DELETE); break;
       case 5: rowTitles[i] = "Remove from List"; break;
       case 6: rowTitles[i] = "Show AO3 Page QR"; break;
@@ -365,29 +372,6 @@ void BookActionActivity::activateIndex(int index) {
                     "Reindex /read, or move the file to your AO3 folder."),
                 [this](const ActivityResult&) { requestUpdate(true); });
           }
-      } else {
-        auto handler = [this](const ActivityResult& res) {
-          if (!res.isCancelled) {
-              saveStatusIfModified();
-              const std::string newPath = Ao3ArchiveHelper::archiveFic(filePath);
-              if (!newPath.empty()) {
-                  BookActionResult result;
-                  result.modified = true;
-                  result.archived = true;
-                  result.newPath  = newPath;
-                  result.newStatus = currentStatus;
-                  setResult(ActivityResult(std::move(result)));
-                  finish();
-              } else {
-                  requestUpdate(true);
-              }
-          } else {
-              requestUpdate(true);
-          }
-        };
-        startActivityForResult(std::make_unique<ConfirmationActivity>(renderer, mappedInput,
-              "Move to Read Folder?", "The fic will leave the AO3 Library."),
-              handler);
       }
       break;
     }

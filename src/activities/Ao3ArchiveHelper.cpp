@@ -13,6 +13,7 @@
 #include <string>
 
 #include "Ao3Librarian.h"
+#include "Ao3LibraryQuery.h"
 #include "Ao3MarkedForLaterStore.h"
 #include "Ao3NewChaptersStore.h"
 #include "Ao3WipsStore.h"
@@ -341,34 +342,61 @@ std::string restoreFic(const std::string& srcPath) {
 }
 
 std::string bookmarkFic(const std::string& srcPath) {
-    // Bookmarks and archived fics both live under /read; neither can be bookmarked.
-    if (isInReadFolder(srcPath)) {
-        LOG_ERR("AO3BKM", "Already under /read: %s", srcPath.c_str());
+    // Files already moved by older firmware stay on the old path. New bookmarks
+    // do not move the epub: the same record joins the bookmarks index and the
+    // main-index slot is parked so a later folder scan does not add it back.
+    if (Ao3Paths::isInBookmarks(srcPath) || isInReadFolder(srcPath)) {
+        LOG_ERR("AO3BKM", "Not an in-place bookmark: %s", srcPath.c_str());
         return "";
     }
 
-    const std::string dstPath = buildDestinationPath(srcPath, Ao3Paths::BOOKMARKS_FOLDER);
-    if (dstPath.empty() || !transferFic(srcPath, dstPath)) return "";
+    const uint32_t hash = static_cast<uint32_t>(std::hash<std::string>{}(srcPath));
+    if (Ao3Librarian::hasLiveHash(Ao3Paths::BOOKMARKS_INDEX, hash)) return srcPath;
 
-    // Repoint pointers, as in archiveFic.
-    RECENT_BOOKS.updatePath(srcPath, dstPath, cachePathFor(srcPath), cachePathFor(dstPath));
-    if (APP_STATE.openEpubPath == srcPath) {
-        APP_STATE.openEpubPath = dstPath;
-        APP_STATE.saveToFile();
+    CompactIndexRecord rec;
+    if (!Ao3Librarian::readRecord(srcPath, rec)) {
+        LOG_ERR("AO3BKM", "No index record for: %s", srcPath.c_str());
+        return "";
+    }
+    if (!Ao3Librarian::hasRoom(Ao3Paths::BOOKMARKS_INDEX)) {
+        LOG_ERR("AO3BKM", "Destination index full: %s", Ao3Paths::BOOKMARKS_INDEX);
+        return "";
     }
 
-    // Dashboard stores key on the path: repoint so the fic keeps its place in them.
-    repointDashboardStores(srcPath, dstPath);
-
-    LOG_INF("AO3BKM", "Bookmarked: %s -> %s", srcPath.c_str(), dstPath.c_str());
-    return dstPath;
+    rec.cacheHash = hash;
+    rec.flags = static_cast<uint8_t>(rec.flags & ~(kIndexTombstone | kIndexHeld));
+    if (!Ao3Librarian::writeIndexRecord(rec, Ao3Paths::BOOKMARKS_INDEX)) {
+        LOG_ERR("AO3BKM", "Index write failed: %s", srcPath.c_str());
+        return "";
     }
+    if (!Ao3Librarian::parkHash(hash)) {
+        Ao3Librarian::tombstoneHash(Ao3Paths::BOOKMARKS_INDEX, hash);
+        LOG_ERR("AO3BKM", "Could not park main record: %s", srcPath.c_str());
+        return "";
+    }
+
+    LOG_INF("AO3BKM", "Bookmarked in place: %s", srcPath.c_str());
+    return srcPath;
+}
 
     
 std::string restoreBookmark(const std::string& srcPath) {
+    // Older firmware moved the file. Those still come back by path.
     if (!Ao3Paths::isInBookmarks(srcPath)) {
-        LOG_ERR("AO3BKM", "Not a bookmarked fic: %s", srcPath.c_str());
-        return "";
+        const uint32_t hash = static_cast<uint32_t>(std::hash<std::string>{}(srcPath));
+        CompactIndexRecord rec;
+        if (!Ao3Librarian::readLiveHash(Ao3Paths::BOOKMARKS_INDEX, hash, rec)) {
+            LOG_ERR("AO3BKM", "Not a bookmarked fic: %s", srcPath.c_str());
+            return "";
+        }
+        rec.flags = static_cast<uint8_t>(rec.flags & ~(kIndexTombstone | kIndexHeld));
+        if (!Ao3Librarian::unparkHash(rec)) return "";
+        if (!Ao3Librarian::tombstoneHash(Ao3Paths::BOOKMARKS_INDEX, hash)) {
+            Ao3Librarian::parkHash(hash);
+            return "";
+        }
+        LOG_INF("AO3BKM", "Bookmark removed in place: %s", srcPath.c_str());
+        return srcPath;
     }
 
     std::string ao3Folder = loadAo3FolderSetting();

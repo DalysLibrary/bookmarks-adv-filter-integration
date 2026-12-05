@@ -67,6 +67,16 @@ class Ao3Librarian {
   /** Reads the live record for a path from the index selected by Ao3Paths. */
   static bool readRecord(const std::string& epubPath, CompactIndexRecord& rec);
 
+  /** True when this index has a live (not tombstoned) record with this hash. */
+  static bool hasLiveHash(const char* indexPath, uint32_t cacheHash);
+  static bool readLiveHash(const char* indexPath, uint32_t cacheHash, CompactIndexRecord& rec);
+  /** Tombstone one live record. Does not look at where the file is stored. */
+  static bool tombstoneHash(const char* indexPath, uint32_t cacheHash);
+  /** Hide a main-index record without deleting the epub or freeing the slot. */
+  static bool parkHash(uint32_t cacheHash);
+  /** Put a parked main-index record back. Writes rec if the slot was lost. */
+  static bool unparkHash(const CompactIndexRecord& rec);
+
   /** True when the selected index can accept another live record. */
   static bool hasRoom(const char* indexPath);
 

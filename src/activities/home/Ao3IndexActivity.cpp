@@ -8,6 +8,7 @@
 #include <I18n.h>
 #include "../../components/UITheme.h"
 #include "../../fontIds.h"
+#include "../../Ao3LibraryQuery.h"
 
 namespace {
 
@@ -274,7 +275,8 @@ void Ao3IndexActivity::buildIndexedHashes() {
     CompactIndexRecord rec;
     for (uint16_t i = 0; i < recordCount; i++) {
       if (f.read((uint8_t*)&rec, sizeof(rec)) != sizeof(rec)) break;
-      if (!(rec.flags & 0x01)) {
+      // Live records, and parked slots whose file stays in this folder.
+      if (!(rec.flags & kIndexTombstone) || (rec.flags & kIndexHeld)) {
         indexedHashes.push_back(rec.cacheHash);
       }
     }

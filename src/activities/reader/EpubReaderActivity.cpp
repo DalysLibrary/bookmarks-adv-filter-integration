@@ -440,9 +440,7 @@ void EpubReaderActivity::loop() {
             recentsEntryRemoved = RECENT_BOOKS.removeByPath(bookPath);
         }
     }
-    pendingReadFolderMove = SETTINGS.moveFinishedToReadFolder && 
-                            !isInReadFolder(bookPath) && 
-                            !epub->hasAo3Info();
+    pendingReadFolderMove = false;
     eobProcessed = true;
 
     // 1. Commit the final page save for ALL books hitting EOB. 

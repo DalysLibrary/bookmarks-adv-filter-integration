@@ -66,11 +66,13 @@ constexpr uint8_t kSavedStatusV2 = 0x40;
 
 enum StatusLine : int {
   SL_READ_HDR = 0,
+  SL_READ_PAD,
   SL_UNREAD,
   SL_READING,
   SL_FINISHED,
   SL_GAP,
   SL_AO3_HDR,
+  SL_AO3_PAD,
   SL_WIP,
   SL_WAIT,
   SL_NEW,
@@ -101,7 +103,7 @@ inline void layoutStatus(int top, int bottom, StatusGeom& g) {
   int pref[SL_COUNT];
   int sum = 0;
   for (int i = 0; i < SL_COUNT; i++) {
-    if (i == SL_GAP) pref[i] = 8;
+    if (i == SL_READ_PAD || i == SL_AO3_PAD || i == SL_GAP) pref[i] = 14;
     else if (i == SL_READ_HDR || i == SL_AO3_HDR) pref[i] = 20;
     else if (i == SL_OK) pref[i] = 28;
     else pref[i] = 24;
@@ -267,10 +269,16 @@ int clearRowForName(int row) {
   }
 }
 
+// 50% larger than the old 22px mark, and never taller than the row.
+constexpr int kClearMark = 33;
+inline int clearMarkSize(int rowH) {
+  return std::min(kClearMark, std::max(18, rowH - 6));
+}
+
 void drawClearMark(GfxRenderer& renderer, int x, int y, int s) {
-  renderer.fillRoundedRect(x, y, s, s, 4, true, true, true, true, Black);
-  const int pad = std::max(4, s / 5);
-  const int thick = s >= 20 ? 3 : 2;
+  renderer.fillRoundedRect(x, y, s, s, 6, true, true, true, true, Black);
+  const int pad = std::max(6, s / 5);
+  const int thick = s >= 28 ? 4 : 3;
   const int x0 = x + pad;
   const int y0 = y + pad;
   const int x1 = x + s - 1 - pad;
@@ -861,10 +869,12 @@ void Ao3LibraryActivity::loop() {
       if (rowHit >= 0) {
         overlayRowIndex = rowHit;
         if (nameRowHasSelection(pendingState, rowHit)) {
-          const int mark = std::min(22, std::max(16, filterRowH_[rowHit] - 4));
+          const int mark = clearMarkSize(filterRowH_[rowHit]);
           const int markX = 12 + 2;
           const int markY = filterRowY_[rowHit] + (filterRowH_[rowHit] - mark) / 2;
-          if (tx >= markX && tx < markX + mark && ty >= markY && ty < markY + mark) {
+          const int hitPad = 8;
+          if (tx >= markX - 4 && tx < markX + mark + hitPad &&
+              ty >= filterRowY_[rowHit] && ty < filterRowY_[rowHit] + filterRowH_[rowHit]) {
             const int clearRow = clearRowForName(rowHit);
             if (clearRow >= 0) overlayRowIndex = clearRow;
           }
@@ -1596,7 +1606,7 @@ void Ao3LibraryActivity::layoutFilterRows() {
 
   // Compact sheet. Do not stretch rows to fill the screen; the library stays
   // visible below the panel. Per-filter Clear rows are not given their own line.
-  const int nameH = nameLine + 10;
+  const int nameH = std::max(nameLine + 10, kClearMark + 8);
   const int clearAllH = smallLine + 6;
   const int tailH = nameLine + 10;
   const int groupGap = 4;
@@ -1646,7 +1656,7 @@ void Ao3LibraryActivity::renderFilterOverlay() {
     static const char* readingNames[3] = {"Unread", "Reading", "Finished"};
     formatTickSummary(readingBits, kReadingAll, readingNames, 3, statusBuf, sizeof(statusBuf));
   } else if (readingBits == kReadingAll) {
-    static const char* ao3Names[4] = {"WIP", "Waiting", "New ch.", "AO3 done"};
+    static const char* ao3Names[4] = {"WIP", "Waiting", "New ch.", "Completed"};
     formatTickSummary(ao3Bits, kAo3All, ao3Names, 4, statusBuf, sizeof(statusBuf));
   } else {
     strncpy(statusBuf, "Custom", sizeof(statusBuf));
@@ -1715,10 +1725,10 @@ void Ao3LibraryActivity::renderFilterOverlay() {
     int labelX = margin + 8;
     int mark = 0, markX = 0, markY = 0;
     if (showClearMark) {
-      mark = std::min(22, std::max(16, rowH - 4));
+      mark = clearMarkSize(rowH);
       markX = margin + 2;
       markY = rowY + (rowH - mark) / 2;
-      labelX = markX + mark + 8;
+      labelX = markX + mark + 10;
     }
     if (clearRow) {
       renderer.drawText(SMALL_FONT_ID, margin + 8, textY, label, true);
@@ -1781,9 +1791,9 @@ void Ao3LibraryActivity::renderStatusTicks() {
   GUI.drawHeader(renderer, Rect{0, metrics.topPadding, renderer.getScreenWidth(), metrics.headerHeight},
                  "Status");
   static const char* labels[SL_COUNT] = {
-      "Reading status", "Unread", "Reading", "Finished", "",
-      "AO3 completion", "WIP", "WIP - waiting for chapter", "WIP - new chapter available",
-      "Author finished", "OK"};
+      "Reading status", "", "Unread", "Reading", "Finished", "",
+      "AO3 completion", "", "WIP", "WIP - waiting for chapter", "WIP - new chapter available",
+      "Completed", "OK"};
   const int hintH = metrics.buttonHintsHeight > 0 ? metrics.buttonHintsHeight : kBottomArrowRaise;
   const int top = metrics.topPadding + metrics.headerHeight + 8;
   const int bottom = renderer.getScreenHeight() - hintH - 4;
@@ -1795,6 +1805,7 @@ void Ao3LibraryActivity::renderStatusTicks() {
   for (int i = 0; i < SL_COUNT; i++) {
     const int y = geom.y[i];
     const int h = geom.h[i];
+    if (i == SL_READ_PAD || i == SL_AO3_PAD) continue;
     if (i == SL_GAP) {
       const int lineY = y + h / 2;
       renderer.drawLine(margin, lineY, renderer.getScreenWidth() - margin, lineY);

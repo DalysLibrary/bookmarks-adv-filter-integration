@@ -47,34 +47,83 @@ enum FilterRow : int {
   FR_CLEAR_AUTHOR = 8,
   FR_STATUS = 9,
   FR_CLEAR_STATUS = 10,
-  FR_AO3 = 11,
-  FR_CLEAR_AO3 = 12,
-  FR_TEXT = 13,
-  FR_CLEAR_TEXT = 14,
-  FR_SORT = 15,
-  FR_ORDER = 16,
-  FR_APPLY = 17,
-  FR_COUNT = 18
+  FR_TEXT = 11,
+  FR_CLEAR_TEXT = 12,
+  FR_SORT = 13,
+  FR_ORDER = 14,
+  FR_APPLY = 15,
+  FR_COUNT = 16
 };
 
-// All bits on means that group is not filtering. Untick hides that one status.
-constexpr uint8_t kReadingAll = 0x1F;
-constexpr uint8_t kPubAll = 0x03;
-// Stored in saved JSON only, so a mask of 0 can mean "nothing ticked"
-// without being confused with an old file where 0 meant "no filter".
+// All bits on means that section is not filtering. Untick hides that one row.
+// Reading: bit0 Unread, bit1 Reading, bit2 Finished.
+constexpr uint8_t kReadingAll = 0x07;
+// AO3: bit0 WIP, bit1 waiting, bit2 new chapter, bit3 author finished.
+constexpr uint8_t kAo3All = 0x0F;
+// Bit 7 marks a file written by this filter. Bit 6 marks the four-row AO3 layout.
 constexpr uint8_t kSavedMaskMark = 0x80;
+constexpr uint8_t kSavedStatusV2 = 0x40;
 
 enum StatusLine : int {
-  SL_UNREAD = 0,
+  SL_READ_HDR = 0,
+  SL_UNREAD,
   SL_READING,
   SL_FINISHED,
-  SL_WAITING,
-  SL_NEW,
+  SL_GAP,
+  SL_AO3_HDR,
   SL_WIP,
+  SL_WAIT,
+  SL_NEW,
   SL_DONE,
-  SL_APPLY,
+  SL_OK,
   SL_COUNT
 };
+
+struct StatusGeom {
+  int y[SL_COUNT];
+  int h[SL_COUNT];
+};
+
+inline bool statusSelectable(int row) {
+  return row == SL_UNREAD || row == SL_READING || row == SL_FINISHED || row == SL_WIP ||
+         row == SL_WAIT || row == SL_NEW || row == SL_DONE || row == SL_OK;
+}
+
+inline int nextStatusRow(int row, int dir) {
+  for (int n = 0; n < SL_COUNT; n++) {
+    row = (row + dir + SL_COUNT) % SL_COUNT;
+    if (statusSelectable(row)) return row;
+  }
+  return SL_UNREAD;
+}
+
+inline void layoutStatus(int top, int bottom, StatusGeom& g) {
+  int pref[SL_COUNT];
+  int sum = 0;
+  for (int i = 0; i < SL_COUNT; i++) {
+    if (i == SL_GAP) pref[i] = 8;
+    else if (i == SL_READ_HDR || i == SL_AO3_HDR) pref[i] = 20;
+    else if (i == SL_OK) pref[i] = 28;
+    else pref[i] = 24;
+    sum += pref[i];
+  }
+  const int span = std::max(1, bottom - top);
+  if (sum > span) {
+    int extra = sum - span;
+    for (int i = 0; i < SL_COUNT && extra > 0; i++) {
+      if (!statusSelectable(i) || i == SL_OK) continue;
+      const int cut = std::min(extra, std::max(0, pref[i] - 18));
+      pref[i] -= cut;
+      extra -= cut;
+    }
+  }
+  int y = top;
+  for (int i = 0; i < SL_COUNT; i++) {
+    g.y[i] = y;
+    g.h[i] = pref[i];
+    y += pref[i];
+  }
+}
 
 inline int bottomArrowBaseY(const int screenHeight, const int hintsHeight) {
   return screenHeight - hintsHeight - (hintsHeight > 0 ? 0 : kBottomArrowRaise);
@@ -140,8 +189,7 @@ void drawTickBox(GfxRenderer& renderer, int x, int y, bool on) {
 
 bool perFilterClearRow(int row) {
   return row == FR_CLEAR_FANDOM || row == FR_CLEAR_REL || row == FR_CLEAR_TITLE ||
-         row == FR_CLEAR_AUTHOR || row == FR_CLEAR_STATUS || row == FR_CLEAR_AO3 ||
-         row == FR_CLEAR_TEXT;
+         row == FR_CLEAR_AUTHOR || row == FR_CLEAR_STATUS || row == FR_CLEAR_TEXT;
 }
 
 void formatTickSummary(uint8_t mask, uint8_t allBits, const char* const* names, int n, char* out, size_t outLen) {
@@ -199,8 +247,9 @@ bool nameRowHasSelection(const SortFilterState& state, int row) {
     case FR_REL: return state.relationshipNoneOnly || state.relationship[0] != '\0';
     case FR_TITLE: return state.titleInitials != 0;
     case FR_AUTHOR: return state.authorInitials != 0;
-    case FR_STATUS: return (state.statusMask & kReadingAll) != kReadingAll;
-    case FR_AO3: return (state.publicationMask & kPubAll) != kPubAll;
+    case FR_STATUS:
+      return (state.statusMask & kReadingAll) != kReadingAll ||
+             (state.publicationMask & kAo3All) != kAo3All;
     case FR_TEXT: return state.textQuery[0] != '\0';
     default: return false;
   }
@@ -213,7 +262,6 @@ int clearRowForName(int row) {
     case FR_TITLE: return FR_CLEAR_TITLE;
     case FR_AUTHOR: return FR_CLEAR_AUTHOR;
     case FR_STATUS: return FR_CLEAR_STATUS;
-    case FR_AO3: return FR_CLEAR_AO3;
     case FR_TEXT: return FR_CLEAR_TEXT;
     default: return -1;
   }
@@ -935,11 +983,7 @@ void Ao3LibraryActivity::loop() {
         screenState = ScreenState::STATUS_TICKS;
       } else if (overlayRowIndex == FR_CLEAR_STATUS) {
         pendingState.statusMask = kReadingAll;
-      } else if (overlayRowIndex == FR_AO3) {
-        statusRow = SL_WIP;
-        screenState = ScreenState::STATUS_TICKS;
-      } else if (overlayRowIndex == FR_CLEAR_AO3) {
-        pendingState.publicationMask = kPubAll;
+        pendingState.publicationMask = kAo3All;
       } else if (overlayRowIndex == FR_TEXT) {
         startActivityForResult(
             std::make_unique<KeyboardEntryActivity>(renderer, mappedInput, "Find text or tag", pendingState.textQuery,
@@ -978,7 +1022,6 @@ void Ao3LibraryActivity::loop() {
           case FR_CLEAR_TITLE: overlayRowIndex = FR_TITLE; break;
           case FR_CLEAR_AUTHOR: overlayRowIndex = FR_AUTHOR; break;
           case FR_CLEAR_STATUS: overlayRowIndex = FR_STATUS; break;
-          case FR_CLEAR_AO3: overlayRowIndex = FR_AO3; break;
           case FR_CLEAR_TEXT: overlayRowIndex = FR_TEXT; break;
           default: break;
         }
@@ -1057,7 +1100,8 @@ void Ao3LibraryActivity::loop() {
     if (toggle) {
       if (letterRow >= 4) {
         if (letterCol == 1) {
-          commitPendingFilters();
+          screenState = ScreenState::FILTER_PANEL;
+          requestUpdate(true);
           return;
         }
         *mask = 0;
@@ -1077,39 +1121,49 @@ void Ao3LibraryActivity::loop() {
       requestUpdate(true);
       return;
     }
+    const auto& metrics = UITheme::getInstance().getMetrics();
+    const int hintH = metrics.buttonHintsHeight > 0 ? metrics.buttonHintsHeight : kBottomArrowRaise;
+    const int top = metrics.topPadding + metrics.headerHeight + 8;
+    const int bottom = renderer.getScreenHeight() - hintH - 4;
+    StatusGeom geom;
+    layoutStatus(top, bottom, geom);
+    if (!statusSelectable(statusRow)) statusRow = SL_UNREAD;
     if (mappedInput.wasReleased(MappedInputManager::Button::Up) ||
         mappedInput.wasReleased(MappedInputManager::Button::Left)) {
-      statusRow = (statusRow + SL_COUNT - 1) % SL_COUNT;
+      statusRow = nextStatusRow(statusRow, -1);
       requestUpdate(true);
       return;
     }
     if (mappedInput.wasReleased(MappedInputManager::Button::Down) ||
         mappedInput.wasReleased(MappedInputManager::Button::Right)) {
-      statusRow = (statusRow + 1) % SL_COUNT;
+      statusRow = nextStatusRow(statusRow, 1);
       requestUpdate(true);
       return;
     }
     bool toggle = mappedInput.wasReleased(MappedInputManager::Button::Confirm);
     int tx = 0, ty = 0;
     if (mappedInput.wasScreenTapped(tx, ty)) {
-      const int row = (ty - statusTop_) / statusPitch_;
-      if (row >= 0 && row < SL_COUNT) {
-        statusRow = row;
-        toggle = true;
+      for (int row = 0; row < SL_COUNT; row++) {
+        if (ty >= geom.y[row] && ty < geom.y[row] + geom.h[row] && statusSelectable(row)) {
+          statusRow = row;
+          toggle = true;
+          break;
+        }
       }
     }
     if (toggle) {
-      if (statusRow == SL_APPLY) {
-        commitPendingFilters();
+      if (statusRow == SL_OK) {
+        screenState = ScreenState::FILTER_PANEL;
+        requestUpdate(true);
         return;
       }
-      if (statusRow >= SL_UNREAD && statusRow <= SL_NEW) {
-        pendingState.statusMask = static_cast<uint8_t>(pendingState.statusMask ^ (1u << statusRow));
-      } else if (statusRow == SL_WIP) {
-        pendingState.publicationMask = static_cast<uint8_t>(pendingState.publicationMask ^ 0x01);
-      } else if (statusRow == SL_DONE) {
-        pendingState.publicationMask = static_cast<uint8_t>(pendingState.publicationMask ^ 0x02);
-      }
+      if (statusRow == SL_UNREAD) pendingState.statusMask = static_cast<uint8_t>(pendingState.statusMask ^ 0x01);
+      else if (statusRow == SL_READING) pendingState.statusMask = static_cast<uint8_t>(pendingState.statusMask ^ 0x02);
+      else if (statusRow == SL_FINISHED) pendingState.statusMask = static_cast<uint8_t>(pendingState.statusMask ^ 0x04);
+      else if (statusRow == SL_WIP) pendingState.publicationMask = static_cast<uint8_t>(pendingState.publicationMask ^ 0x01);
+      else if (statusRow == SL_WAIT) pendingState.publicationMask = static_cast<uint8_t>(pendingState.publicationMask ^ 0x02);
+      else if (statusRow == SL_NEW) pendingState.publicationMask = static_cast<uint8_t>(pendingState.publicationMask ^ 0x04);
+      else if (statusRow == SL_DONE) pendingState.publicationMask = static_cast<uint8_t>(pendingState.publicationMask ^ 0x08);
       requestUpdate(true);
     }
   }
@@ -1537,7 +1591,7 @@ void Ao3LibraryActivity::layoutFilterRows() {
   const int smallLine = std::max(10, renderer.getLineHeight(SMALL_FONT_ID));
   auto isName = [](int row) {
     return row == FR_FANDOM || row == FR_REL || row == FR_TITLE || row == FR_AUTHOR || row == FR_STATUS ||
-           row == FR_AO3 || row == FR_TEXT;
+           row == FR_TEXT;
   };
 
   // Compact sheet. Do not stretch rows to fill the screen; the library stays
@@ -1583,12 +1637,21 @@ void Ao3LibraryActivity::renderFilterOverlay() {
     return raw;
   };
   char initialBuf[24];
-  char readingBuf[40];
-  char ao3Buf[28];
-  static const char* readingNames[5] = {"Unread", "Reading", "Finished", "Waiting", "New chapter"};
-  static const char* ao3Names[2] = {"Still writing", "Author finished"};
-  formatTickSummary(pendingState.statusMask, kReadingAll, readingNames, 5, readingBuf, sizeof(readingBuf));
-  formatTickSummary(pendingState.publicationMask, kPubAll, ao3Names, 2, ao3Buf, sizeof(ao3Buf));
+  char statusBuf[48];
+  const uint8_t readingBits = static_cast<uint8_t>(pendingState.statusMask & kReadingAll);
+  const uint8_t ao3Bits = static_cast<uint8_t>(pendingState.publicationMask & kAo3All);
+  if (readingBits == kReadingAll && ao3Bits == kAo3All) {
+    strncpy(statusBuf, "Any", sizeof(statusBuf));
+  } else if (ao3Bits == kAo3All) {
+    static const char* readingNames[3] = {"Unread", "Reading", "Finished"};
+    formatTickSummary(readingBits, kReadingAll, readingNames, 3, statusBuf, sizeof(statusBuf));
+  } else if (readingBits == kReadingAll) {
+    static const char* ao3Names[4] = {"WIP", "Waiting", "New ch.", "AO3 done"};
+    formatTickSummary(ao3Bits, kAo3All, ao3Names, 4, statusBuf, sizeof(statusBuf));
+  } else {
+    strncpy(statusBuf, "Custom", sizeof(statusBuf));
+  }
+  statusBuf[sizeof(statusBuf) - 1] = '\0';
 
   const char* sortLabel = "Title";
   switch (pendingState.sortMode) {
@@ -1612,7 +1675,7 @@ void Ao3LibraryActivity::renderFilterOverlay() {
     const bool selected = overlayRowIndex == row;
     const bool clearRow = row == FR_CLEAR_ALL;
     const bool nameRow = row == FR_FANDOM || row == FR_REL || row == FR_TITLE || row == FR_AUTHOR ||
-                         row == FR_STATUS || row == FR_AO3 || row == FR_TEXT;
+                         row == FR_STATUS || row == FR_TEXT;
     const bool showClearMark = nameRow && nameRowHasSelection(pendingState, row);
     const bool disabled = row == FR_REL && pendingState.fandom[0] == '\0';
     if (selected && !disabled) highlightRow(renderer, margin, rowY, screenWidth - 2 * margin, rowH);
@@ -1637,10 +1700,8 @@ void Ao3LibraryActivity::renderFilterOverlay() {
         value = initialBuf;
         break;
       case FR_CLEAR_AUTHOR: label = "Clear"; break;
-      case FR_STATUS: label = "Reading status"; value = readingBuf; break;
+      case FR_STATUS: label = "Status"; value = statusBuf; break;
       case FR_CLEAR_STATUS: label = "Clear"; break;
-      case FR_AO3: label = "AO3 completion"; value = ao3Buf; break;
-      case FR_CLEAR_AO3: label = "Clear"; break;
       case FR_TEXT: label = "Text or tag"; value = textVal.c_str(); break;
       case FR_CLEAR_TEXT: label = "Clear"; break;
       case FR_SORT: label = "Sort by"; value = sortLabel; break;
@@ -1707,7 +1768,7 @@ void Ao3LibraryActivity::renderLetterGrid() {
     const bool selected = letterRow >= 4 && ((key.clear && letterCol == 0) || (key.apply && letterCol == 1));
     if (selected) highlightRow(renderer, key.x, key.y, key.w, key.h);
     strokeBox(renderer, key.x, key.y, key.w, key.h);
-    drawLabelInBox(renderer, key.x, key.y, key.w, key.h, key.apply ? "Apply" : "Clear", UI_10_FONT_ID, true);
+    drawLabelInBox(renderer, key.x, key.y, key.w, key.h, key.apply ? "OK" : "Clear", UI_10_FONT_ID, true);
   }
   const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_CONFIRM), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
@@ -1718,30 +1779,47 @@ void Ao3LibraryActivity::renderStatusTicks() {
   renderer.clearScreen();
   const auto& metrics = UITheme::getInstance().getMetrics();
   GUI.drawHeader(renderer, Rect{0, metrics.topPadding, renderer.getScreenWidth(), metrics.headerHeight},
-                 "Status filter");
+                 "Status");
   static const char* labels[SL_COUNT] = {
-      "Unread", "Reading", "Finished Reading", "Waiting for Chapter", "New Chapter Available",
-      "Still being written", "Author finished it", "Apply"};
+      "Reading status", "Unread", "Reading", "Finished", "",
+      "AO3 completion", "WIP", "WIP - waiting for chapter", "WIP - new chapter available",
+      "Author finished", "OK"};
   const int hintH = metrics.buttonHintsHeight > 0 ? metrics.buttonHintsHeight : kBottomArrowRaise;
-  statusTop_ = metrics.topPadding + metrics.headerHeight + 12;
-  int avail = renderer.getScreenHeight() - hintH - 8 - statusTop_;
-  statusPitch_ = avail / SL_COUNT;
-  if (statusPitch_ > 34) statusPitch_ = 34;
-  if (statusPitch_ < 26) statusPitch_ = 26;
+  const int top = metrics.topPadding + metrics.headerHeight + 8;
+  const int bottom = renderer.getScreenHeight() - hintH - 4;
+  StatusGeom geom;
+  layoutStatus(top, bottom, geom);
   const int margin = 16;
+  const uint8_t readingBits = static_cast<uint8_t>(pendingState.statusMask & kReadingAll);
+  const uint8_t ao3Bits = static_cast<uint8_t>(pendingState.publicationMask & kAo3All);
   for (int i = 0; i < SL_COUNT; i++) {
-    const int y = statusTop_ + i * statusPitch_;
-    if (i == statusRow) highlightRow(renderer, 8, y - 2, renderer.getScreenWidth() - 16, statusPitch_ - 2);
-    bool on = false;
-    if (i >= SL_UNREAD && i <= SL_NEW) on = (pendingState.statusMask & (1u << i)) != 0;
-    else if (i == SL_WIP) on = (pendingState.publicationMask & 0x01) != 0;
-    else if (i == SL_DONE) on = (pendingState.publicationMask & 0x02) != 0;
-    if (i == SL_APPLY) {
-      renderer.drawText(UI_10_FONT_ID, margin, y, labels[i], true, EpdFontFamily::BOLD);
-    } else {
-      drawTickBox(renderer, margin, y, on);
-      renderer.drawText(UI_10_FONT_ID, margin + 24, y, labels[i], true);
+    const int y = geom.y[i];
+    const int h = geom.h[i];
+    if (i == SL_GAP) {
+      const int lineY = y + h / 2;
+      renderer.drawLine(margin, lineY, renderer.getScreenWidth() - margin, lineY);
+      continue;
     }
+    if (i == statusRow && statusSelectable(i))
+      highlightRow(renderer, 8, y, renderer.getScreenWidth() - 16, h);
+    if (i == SL_READ_HDR || i == SL_AO3_HDR) {
+      renderer.drawText(UI_10_FONT_ID, margin, y + 2, labels[i], true, EpdFontFamily::BOLD);
+      continue;
+    }
+    if (i == SL_OK) {
+      renderer.drawText(UI_10_FONT_ID, margin, y + 4, labels[i], true, EpdFontFamily::BOLD);
+      continue;
+    }
+    bool on = false;
+    if (i == SL_UNREAD) on = (readingBits & 0x01) != 0;
+    else if (i == SL_READING) on = (readingBits & 0x02) != 0;
+    else if (i == SL_FINISHED) on = (readingBits & 0x04) != 0;
+    else if (i == SL_WIP) on = (ao3Bits & 0x01) != 0;
+    else if (i == SL_WAIT) on = (ao3Bits & 0x02) != 0;
+    else if (i == SL_NEW) on = (ao3Bits & 0x04) != 0;
+    else if (i == SL_DONE) on = (ao3Bits & 0x08) != 0;
+    drawTickBox(renderer, margin, y + 2, on);
+    renderer.drawText(UI_10_FONT_ID, margin + 24, y + 2, labels[i], true);
   }
   const auto hints = mappedInput.mapLabels(tr(STR_BACK), tr(STR_CONFIRM), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
   GUI.drawButtonHints(renderer, hints.btn1, hints.btn2, hints.btn3, hints.btn4);
@@ -2013,7 +2091,7 @@ void Ao3LibraryActivity::loadSortFilterState() {
   activeState.titleInitials = 0;
   activeState.authorInitials = 0;
   activeState.statusMask = kReadingAll;
-  activeState.publicationMask = kPubAll;
+  activeState.publicationMask = kAo3All;
   activeState.combine = CombineMode::ALL;
   activeState.textQuery[0] = '\0';
 
@@ -2036,12 +2114,15 @@ void Ao3LibraryActivity::loadSortFilterState() {
   {
     const uint8_t savedStatus = doc["statusMask"] | 0;
     const uint8_t savedPub = doc["publicationMask"] | 0;
-    // Old files stored 0 for "this group is off". New files set bit 7 and use 0
-    // only when every box was unticked.
-    if ((savedStatus & kSavedMaskMark) == 0 && savedStatus == 0) activeState.statusMask = kReadingAll;
-    else activeState.statusMask = static_cast<uint8_t>(savedStatus & kReadingAll);
-    if ((savedPub & kSavedMaskMark) == 0 && savedPub == 0) activeState.publicationMask = kPubAll;
-    else activeState.publicationMask = static_cast<uint8_t>(savedPub & kPubAll);
+    // Files saved before the single status screen used different bits.
+    // Those open with every box ticked.
+    if ((savedStatus & kSavedStatusV2) == 0) {
+      activeState.statusMask = kReadingAll;
+      activeState.publicationMask = kAo3All;
+    } else {
+      activeState.statusMask = static_cast<uint8_t>(savedStatus & kReadingAll);
+      activeState.publicationMask = static_cast<uint8_t>(savedPub & kAo3All);
+    }
   }
   activeState.combine = CombineMode::ALL;
   char loadedQuery[32];
@@ -2092,7 +2173,7 @@ void Ao3LibraryActivity::saveSortFilterState() const {
   snprintf(authorMask, sizeof(authorMask), "%llx", static_cast<unsigned long long>(activeState.authorInitials));
   doc["titleInitials"] = titleMask;
   doc["authorInitials"] = authorMask;
-  doc["statusMask"] = static_cast<uint8_t>(activeState.statusMask | kSavedMaskMark);
+  doc["statusMask"] = static_cast<uint8_t>(activeState.statusMask | kSavedMaskMark | kSavedStatusV2);
   doc["publicationMask"] = static_cast<uint8_t>(activeState.publicationMask | kSavedMaskMark);
   doc["combine"] = static_cast<uint8_t>(activeState.combine);
   doc["textQuery"] = activeState.textQuery;
@@ -2190,7 +2271,7 @@ void Ao3LibraryActivity::clearAllFilters() {
   pendingState.titleInitials = 0;
   pendingState.authorInitials = 0;
   pendingState.statusMask = kReadingAll;
-  pendingState.publicationMask = kPubAll;
+  pendingState.publicationMask = kAo3All;
   pendingState.combine = CombineMode::ALL;
   pendingState.textQuery[0] = '\0';
 }
@@ -2213,15 +2294,20 @@ bool Ao3LibraryActivity::passesFilter(const ViewEntry& v, const FilterHashes& h)
 
   uint8_t status = v.filterBits & kFilterStatusMask;
   if (status == 5) status = 0;  // legacy Marked for Later was stored in place of Unread
+  const bool completed = (v.filterBits & kFilterMetaCompleted) != 0;
   const uint8_t reading = static_cast<uint8_t>(activeState.statusMask & kReadingAll);
+  // Waiting and New Chapter are not Unread, Reading, or Finished.
   if (reading != kReadingAll) {
-    if (status > 4 || (reading & (1u << status)) == 0) return false;
+    if (status > 2 || (reading & (1u << status)) == 0) return false;
   }
-  const uint8_t pub = static_cast<uint8_t>(activeState.publicationMask & kPubAll);
-  if (pub != kPubAll) {
-    const bool completed = (v.filterBits & kFilterMetaCompleted) != 0;
-    if (completed && (pub & 0x02) == 0) return false;
-    if (!completed && (pub & 0x01) == 0) return false;
+  const uint8_t ao3 = static_cast<uint8_t>(activeState.publicationMask & kAo3All);
+  if (ao3 != kAo3All) {
+    bool hit = false;
+    if ((ao3 & 0x02) && status == 3) hit = true;  // WIP - waiting for chapter
+    if ((ao3 & 0x04) && status == 4) hit = true;  // WIP - new chapter available
+    if ((ao3 & 0x01) && !completed && status != 3 && status != 4) hit = true;
+    if ((ao3 & 0x08) && completed && status != 3 && status != 4) hit = true;
+    if (!hit) return false;
   }
   return true;
 }

@@ -149,6 +149,7 @@ enum UIIcon {
   SendToAvesO3,
   OpdsBrowser,
   BookmarkHeart,
+  Finished,
   Blocks
 };
 

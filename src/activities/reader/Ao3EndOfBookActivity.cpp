@@ -301,7 +301,7 @@ void Ao3EndOfBookActivity::buildScreen(UiScreen& uiScreen) {
       case ROW_SERIES:   return "Series";
       case ROW_UPDATE:   return "Update";
       case ROW_BOOKMARK: return isBookmarked ? "Remove B." : "Bookmark";
-      case ROW_READ_INDEX: return inReadIndex ? "Undo read" : "Read index";
+      case ROW_READ_INDEX: return inReadIndex ? "Undo repo" : "Repository";
       case ROW_ARCHIVE:  return inReadFolder ? "Restore" : "Read folder";
       case ROW_GO_HOME:  return "Go Home";
     }
@@ -547,7 +547,7 @@ void Ao3EndOfBookActivity::activateIndex(int index) {
         newPath = was ? Ao3ArchiveHelper::removeFromReadIndex(bookPath)
                       : Ao3ArchiveHelper::moveToReadIndex(bookPath);
         if (!newPath.empty()) {
-          GUI.drawPopup(renderer, was ? "Returned to Library" : "Moved to Read Index");
+          GUI.drawPopup(renderer, was ? "Returned to Library" : "Moved to AO3 Repository");
           delay(800);
           buildActiveRows();
         }

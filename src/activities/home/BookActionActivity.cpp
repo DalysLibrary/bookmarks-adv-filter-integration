@@ -207,7 +207,7 @@ void BookActionActivity::buildScreen(UiScreen& uiScreen) {
       case 6: rowTitles[i] = "Show AO3 Page QR"; break;
       case 7: rowTitles[i] = "Show Series"; break;
       case 8: rowTitles[i] = isBookmarked ? "Remove Bookmark" : "Bookmark Fic"; break;
-      case 9: rowTitles[i] = isInReadIndex ? "Remove from Read Index" : "Move to Read Index"; break;
+      case 9: rowTitles[i] = isInReadIndex ? "Remove from AO3 Repository" : "Move to AO3 Repository"; break;
       case 10: rowTitles[i] = "Move to Read Folder"; break;
     }
 
@@ -497,7 +497,7 @@ void BookActionActivity::activateIndex(int index) {
       };
       startActivityForResult(std::make_unique<ConfirmationActivity>(
           renderer, mappedInput,
-          isInReadIndex ? "Remove from Read Index?" : "Move to Read Index?",
+          isInReadIndex ? "Remove from AO3 Repository?" : "Move to AO3 Repository?",
           isInReadIndex ? "The fic returns to the main library. The file stays put."
                         : "The fic leaves the main library. The file stays put."),
           handler);

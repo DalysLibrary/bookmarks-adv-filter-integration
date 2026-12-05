@@ -22,8 +22,8 @@ class CoverGridHomeUi final : public UiAppHost {
   void begin(const std::vector<RecentBook>& books, bool hasOpds, bool hasContinueReading);
   void refreshCoverPaths();
   // Order of the first 8 values must match TAB_ICONS in the .cpp.
-  enum class Tab { Ao3, Dashboard, Library, Bookmarks, Transfer, Files, Opds, Settings, Next, Prev };
-  static int tabCount(int page, bool opds) { return page == 0 ? 6 : (opds ? 4 : 3); }
+  enum class Tab { Ao3, Dashboard, Library, Bookmarks, Finished, Transfer, Files, Opds, Settings, Next, Prev };
+  static int tabCount(int page, bool opds) { return page == 0 ? 6 : (opds ? 5 : 4); }
   static Tab tabAt(int page, int index, bool opds);
   void setMenuPage(int page) { menuPage = page; }
   void setSelection(int selection) { selected = selection; }

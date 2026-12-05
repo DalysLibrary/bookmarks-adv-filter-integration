@@ -43,7 +43,7 @@ const char* libraryFullMessage(Ao3LibraryMode mode) {
   static char buf[48];
   const char* which = "AO3 library";
   if (mode == Ao3LibraryMode::BOOKMARKS) which = "Bookmarks";
-  else if (mode == Ao3LibraryMode::READ) which = "Read library";
+  else if (mode == Ao3LibraryMode::READ) which = "AO3 Repository";
   snprintf(buf, sizeof(buf), "%s full (%u books).", which, static_cast<unsigned>(MAX_LIBRARY_BOOKS));
   return buf;
 }

@@ -101,10 +101,10 @@ inline void layoutStatus(int top, int bottom, StatusGeom& g) {
   int pref[SL_COUNT];
   int sum = 0;
   for (int i = 0; i < SL_COUNT; i++) {
-    if (i == SL_GAP) pref[i] = 8;
-    else if (i == SL_READ_HDR || i == SL_AO3_HDR) pref[i] = 20;
-    else if (i == SL_OK) pref[i] = 28;
-    else pref[i] = 24;
+    if (i == SL_GAP) pref[i] = 12;
+    else if (i == SL_READ_HDR || i == SL_AO3_HDR) pref[i] = 30;
+    else if (i == SL_OK) pref[i] = 36;
+    else pref[i] = 36;
     sum += pref[i];
   }
   const int span = std::max(1, bottom - top);
@@ -182,9 +182,22 @@ void strokeBox(GfxRenderer& renderer, int x, int y, int w, int h) {
   renderer.fillRect(x + w - 1, y, 1, h, true);
 }
 
-void drawTickBox(GfxRenderer& renderer, int x, int y, bool on) {
-  strokeBox(renderer, x, y, 16, 16);
-  if (on) renderer.fillRect(x + 3, y + 3, 10, 10, true);
+void drawStatusChoice(GfxRenderer& renderer, int x, int y, int s, bool on) {
+  if (on) {
+    renderer.fillRoundedRect(x, y, s, s, 4, true, true, true, true, Black);
+    const int thick = s >= 20 ? 3 : 2;
+    const int x0 = x + s * 22 / 100;
+    const int y0 = y + s * 52 / 100;
+    const int xm = x + s * 42 / 100;
+    const int ym = y + s * 74 / 100;
+    const int x1 = x + s * 78 / 100;
+    const int y1 = y + s * 28 / 100;
+    renderer.drawLine(x0, y0, xm, ym, thick, false);
+    renderer.drawLine(xm, ym, x1, y1, thick, false);
+  } else {
+    renderer.fillRoundedRect(x, y, s, s, 4, true, true, true, true, White);
+    renderer.drawRoundedRect(x, y, s, s, 2, 4, true);
+  }
 }
 
 bool perFilterClearRow(int row) {
@@ -1409,7 +1422,7 @@ void Ao3LibraryActivity::renderLibrary(RenderLock& lock) {
   // Draw Header Title (Truncate to 25 chars if fandom filter is active)
   char headerTitle[32] = "AO3 Library";
   if (libraryMode_ == Ao3LibraryMode::BOOKMARKS) strcpy(headerTitle, "AO3 Bookmarks");
-  else if (libraryMode_ == Ao3LibraryMode::READ) strcpy(headerTitle, "AO3 Read");
+  else if (libraryMode_ == Ao3LibraryMode::READ) strcpy(headerTitle, "AO3 Repository");
   if (activeState.fandom[0] != '\0') {
     std::string cleanFandom(activeState.fandom);
     if (cleanFandom.length() > 29) {
@@ -1541,11 +1554,11 @@ void Ao3LibraryActivity::renderManagePanel() {
   renderer.drawText(UI_12_FONT_ID, margin + 12, panelY + 22, "Manage AO3 Library", true, EpdFontFamily::BOLD);
 
   // Row definitions
-  const char* rowLabels[3] = { "Index New Books", "Settings", "Read library" };
+  const char* rowLabels[3] = { "Index New Books", "Settings", "AO3 Repository" };
   const char* rowDescs[3]  = {
     "Scan AO3 folder & find unindexed epubs",
     "Set AO3 folder & Filter mode",
-    "Fics moved to the Read index"
+    "Fics in the AO3 Repository"
   };
 
   const int firstRowY = panelY + 62;
@@ -1787,7 +1800,7 @@ void Ao3LibraryActivity::renderStatusTicks() {
   static const char* labels[SL_COUNT] = {
       "Reading status", "Unread", "Reading", "Finished", "",
       "AO3 completion", "WIP", "WIP - waiting for chapter", "WIP - new chapter available",
-      "Author finished", "OK"};
+      "Completed", "OK"};
   const int hintH = metrics.buttonHintsHeight > 0 ? metrics.buttonHintsHeight : kBottomArrowRaise;
   const int top = metrics.topPadding + metrics.headerHeight + 8;
   const int bottom = renderer.getScreenHeight() - hintH - 4;
@@ -1807,11 +1820,12 @@ void Ao3LibraryActivity::renderStatusTicks() {
     if (i == statusRow && statusSelectable(i))
       highlightRow(renderer, 8, y, renderer.getScreenWidth() - 16, h);
     if (i == SL_READ_HDR || i == SL_AO3_HDR) {
-      renderer.drawText(UI_10_FONT_ID, margin, y + 2, labels[i], true, EpdFontFamily::BOLD);
+      renderer.drawText(UI_12_FONT_ID, margin, y + 2, labels[i], true, EpdFontFamily::BOLD);
       continue;
     }
     if (i == SL_OK) {
-      renderer.drawText(UI_10_FONT_ID, margin, y + 4, labels[i], true, EpdFontFamily::BOLD);
+      renderer.drawText(UI_12_FONT_ID, margin, y + (h - renderer.getLineHeight(UI_12_FONT_ID)) / 2, labels[i], true,
+                        EpdFontFamily::BOLD);
       continue;
     }
     bool on = false;
@@ -1822,8 +1836,11 @@ void Ao3LibraryActivity::renderStatusTicks() {
     else if (i == SL_WAIT) on = (ao3Bits & 0x02) != 0;
     else if (i == SL_NEW) on = (ao3Bits & 0x04) != 0;
     else if (i == SL_DONE) on = (ao3Bits & 0x08) != 0;
-    drawTickBox(renderer, margin, y + 2, on);
-    renderer.drawText(UI_10_FONT_ID, margin + 24, y + 2, labels[i], true);
+    const int box = std::min(22, std::max(16, h - 8));
+    const int boxY = y + (h - box) / 2;
+    drawStatusChoice(renderer, margin, boxY, box, on);
+    const int textY = y + (h - renderer.getLineHeight(UI_12_FONT_ID)) / 2;
+    renderer.drawText(UI_12_FONT_ID, margin + box + 10, textY, labels[i], true, EpdFontFamily::BOLD);
   }
   const auto hints = mappedInput.mapLabels(tr(STR_BACK), tr(STR_CONFIRM), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
   GUI.drawButtonHints(renderer, hints.btn1, hints.btn2, hints.btn3, hints.btn4);

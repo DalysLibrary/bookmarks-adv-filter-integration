@@ -1,0 +1,114 @@
+Changes against the AvesO3 baseline
+====================================
+
+This note describes how this tree differs from the baseline firmware it was built on (AvesO3 1.6.1rc). The binary index format is still compatible: magic AO3X, version 1, 12-byte header, 239-byte CompactIndexRecord. No field was added or resized. The new behavior is extra flag bits, a third index file, and different rules for which index owns a book.
+
+Three indexes, one epub
+-----------------------
+
+AO3 Library
+  File: /.crosspoint/ao3_library_index.bin
+  A live record means the book is in the main library.
+
+AO3 Bookmarks
+  File: /.crosspoint/ao3_bookmarks_index.bin
+  A live record means the book is bookmarked.
+
+AO3 Repository
+  File: /.crosspoint/ao3_read_index.bin
+  A live record means the book has been put in the repository. This file is new.
+
+cacheHash is unchanged: uint32_t of std::hash<std::string> of the epub path. The same path is the same hash in every index. A book that has not been moved on disk therefore has one hash, and can be named from more than one index.
+
+On PSRAM boards the cap is 2500 live records for each of the three indexes. Without PSRAM it stays 1000. Bookmarks used to have a smaller cap than the main library. Opening a main index through that smaller cap made a valid file look corrupt, so the three caps are now the same (MAX_BOOKMARK_BOOKS = MAX_LIBRARY_BOOKS).
+
+Flag byte
+---------
+
+The record is still 239 bytes. Only the meaning of flags grew.
+
+  Bit 0  0x01  Tombstone. Unchanged.
+  Bit 1  0x02  Finished mark. Unchanged.
+  Bit 2  0x04  Held. New. The slot is a tombstone that must not be reused. The epub was not moved; it now lives in Bookmarks or the Repository.
+  Bit 3  0x08  AO3 publication complete, copied from the sidecar.
+  Bits 4-6  0x70  Reading status, values 0-5.
+  Bit 7  0x80  Unused.
+
+A held slot is tombstone and held together (0x05, plus any status bits). It is not a free slot. A folder scan treats that hash as already indexed, so it does not add the book to the main library again. Library cleanup clears the held bit only when the epub is no longer on the card. The header reserved byte is still ignored.
+
+Bookmarking
+-----------
+
+New bookmarks do not move the file.
+
+bookmarkFic copies the existing index record into ao3_bookmarks_index.bin and parks the main-library slot (tombstone + held) for that hash. The epub, the cache directory, and the path hash stay as they are. Removing the bookmark writes the record back into the main index and tombstones the bookmarks copy.
+
+Books that an older build already moved to /read/AO3 Bookmarks/ are left there. Remove Bookmark on one of those still moves the file back under the AO3 folder, as before.
+
+A later reindex of a book that is already bookmarked updates the bookmarks record. It does not create a second live record in the main index.
+
+AO3 Repository
+--------------
+
+There are two separate actions. The user picks one.
+
+Move to AO3 Repository (moveToReadIndex) is index only. The epub stays at its path. The record is copied into ao3_read_index.bin and the main slot is parked, the same way as a bookmark. Undo writes it back to the main index and tombstones the repository copy.
+
+Move to Read Folder (archiveFic) still moves the file. The destination is <AO3 folder>/Read/, keeping the path under the AO3 root. A name clash gets " (2)", as before. The cache directory is re-keyed to the new path, the sidecar filepath is patched, and the record is written to the repository index under the new hash. The old hash is tombstoned in the main, bookmarks, and repository indexes. If the book was bookmarked, the bookmark is rewritten under the new hash. Recent books and the resume path are updated.
+
+The AO3 folder walk does not enter a top-level folder named Read. Restoring a file from <AO3 folder>/Read/ puts it back on its old relative path.
+
+The repository has its own home-screen entry, AO3 Repository. File Transfer was moved to the second home page to make room. The icon is src/components/icons/finished.h.
+
+Indexing the main library
+-------------------------
+
+Indexing the main AO3 library now refuses to pull a repository book back.
+
+- A hash that is live in ao3_read_index.bin is skipped. The screen says "Already in AO3 Repository", in the same place a non-AO3 book used to be reported. A single-book index shows that as the error text. A folder index shows the count when the batch finishes.
+- scrape() updates the bookmarks index or the repository index when the hash is already live there, and only then falls through to the main index. A parked main slot is not filled in again (writeIndexRecord will not revive a held hash).
+- Discovery already counts a held slot as indexed, so those files are not offered as new books.
+- An epub inside the AO3 folder whose publisher is not Archive of Our Own is moved to /Skipped AO3/, with the same relative folders it had under the AO3 root. /AO3/Author/Series/Book.epub becomes /Skipped AO3/Author/Series/Book.epub. The cache directory and recent-books path move with it. The book library scans the whole card, so the file then shows up as a normal book. The indexer reports "Moved to Skipped AO3". A file that is not under the configured AO3 folder is not moved; it still gets the old "not an AO3 book" message.
+
+What this asks of a PC index builder
+------------------------------------
+
+A tool that rebuilds ao3_library_index.bin from a folder scan has to learn the held bit, or it will undo a bookmark or a repository move.
+
+- Do not treat a tombstone with bit 2 set as a free slot.
+- Do not write a live main-index record for a hash that is already live in ao3_read_index.bin or ao3_bookmarks_index.bin.
+- Do not delete tag-search lines for those hashes. The tag file is shared.
+- Do not use bit 0x04 as a favourite mark. That bit is held.
+- Skip <AO3 folder>/Read/ the same way the reader does.
+
+The on-disk header and record layout do not need a version bump for a tool that only adds new books and leaves held slots alone.
+
+Files touched for this behavior
+-------------------------------
+
+src/Ao3CompactIndexRecord.h
+src/Ao3Librarian.h
+src/Ao3Librarian.cpp
+src/Ao3LibraryQuery.h
+src/Ao3Paths.h
+src/Ao3ViewEntry.h
+src/activities/Ao3ArchiveHelper.h
+src/activities/Ao3ArchiveHelper.cpp
+src/activities/home/Ao3IndexActivity.h
+src/activities/home/Ao3IndexActivity.cpp
+src/activities/home/Ao3LibraryActivity.cpp
+src/activities/home/BookActionActivity.h
+src/activities/home/BookActionActivity.cpp
+src/activities/home/HomeActivity.h
+src/activities/home/HomeActivity.cpp
+src/activities/reader/Ao3EndOfBookActivity.h
+src/activities/reader/Ao3EndOfBookActivity.cpp
+src/activities/reader/Ao3EndOfBookSeriesActivity.cpp
+src/activities/reader/EpubReaderActivity.cpp
+src/components/CoverGridHomeUi.h
+src/components/CoverGridHomeUi.cpp
+src/components/icons/finished.h
+src/components/themes/BaseTheme.h
+src/components/themes/lyra/LyraTheme.cpp
+
+Other files in the same tree differ for the library status filter, sort state, and search text (Ao3SortFilterState.h, Ao3LibraryActivity.cpp, SettingsList.h, Ao3SearchText.h). Those are separate from the index membership rules above.

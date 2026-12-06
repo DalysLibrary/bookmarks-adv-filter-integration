@@ -6,6 +6,7 @@
 #include <Epub.h>
 #include <Logging.h>
 #include <cstdio>
+#include <cstring>
 #include <I18n.h>
 #include "../../components/UITheme.h"
 #include "../../fontIds.h"
@@ -83,6 +84,109 @@ namespace {
     if (Storage.exists(oldCache.c_str())) Storage.rename(oldCache.c_str(), newCache.c_str());
     RECENT_BOOKS.updatePath(src, dst, oldCache, newCache);
     return dst;
+  }
+
+  bool readExact(HalFile& f, uint32_t off, uint8_t* buf, size_t n) {
+    f.seek(off);
+    return f.read(buf, n) == n;
+  }
+
+  // Patch a bad zip signature or a local filename that still matches the central
+  // directory. The compressed chapters are not rebuilt. Returns true if a byte changed.
+  bool patchZipHeaders(const std::string& path) {
+    HalFile f = Storage.open(path.c_str(), O_RDWR);
+    if (!f) return false;
+    const uint32_t size = static_cast<uint32_t>(f.fileSize());
+    if (size < 22) { f.close(); return false; }
+
+    const uint32_t span = size > 65557u ? 65557u : size;
+    const uint32_t start = size - span;
+    uint8_t window[22];
+    memset(window, 0, sizeof(window));
+    uint8_t chunk[64];
+    uint32_t eocd = 0xFFFFFFFFu;
+    uint32_t pos = start;
+    while (pos < size) {
+      const size_t n = (size - pos) < sizeof(chunk) ? (size - pos) : sizeof(chunk);
+      if (!readExact(f, pos, chunk, n)) { f.close(); return false; }
+      for (size_t i = 0; i < n; i++) {
+        memmove(window, window + 1, 21);
+        window[21] = chunk[i];
+        const uint32_t at = pos + static_cast<uint32_t>(i);
+        if (at < start + 21) continue;
+        if (window[0] == 'P' && window[1] == 'K' && window[2] == 5 && window[3] == 6) {
+          const uint16_t comment = static_cast<uint16_t>(window[20] | (window[21] << 8));
+          const uint32_t sig = at - 21;
+          if (sig + 22u + comment == size) eocd = sig;
+        }
+      }
+      pos += static_cast<uint32_t>(n);
+    }
+    if (eocd == 0xFFFFFFFFu) { f.close(); return false; }
+
+    uint8_t eocdBuf[22];
+    if (!readExact(f, eocd, eocdBuf, 22)) { f.close(); return false; }
+    const uint16_t count = static_cast<uint16_t>(eocdBuf[10] | (eocdBuf[11] << 8));
+    const uint32_t cdOff = static_cast<uint32_t>(eocdBuf[16] | (eocdBuf[17] << 8) |
+                                                 (eocdBuf[18] << 16) | (eocdBuf[19] << 24));
+    if (count == 0 || count > 4000 || cdOff + 46 > size) { f.close(); return false; }
+
+    bool changed = false;
+    uint8_t sig[4];
+    if (!readExact(f, cdOff, sig, 4)) { f.close(); return false; }
+    if (!(sig[0] == 'P' && sig[1] == 'K' && sig[2] == 1 && sig[3] == 2)) {
+      uint8_t pk[4] = {'P', 'K', 1, 2};
+      f.seek(cdOff);
+      f.write(pk, 4);
+      changed = true;
+    }
+
+    uint32_t cursor = cdOff;
+    for (uint16_t i = 0; i < count; i++) {
+      uint8_t hdr[46];
+      if (cursor + 46 > size || !readExact(f, cursor, hdr, 46)) break;
+      if (!(hdr[0] == 'P' && hdr[1] == 'K' && hdr[2] == 1 && hdr[3] == 2)) break;
+      const uint16_t nameLen = static_cast<uint16_t>(hdr[28] | (hdr[29] << 8));
+      const uint16_t extraLen = static_cast<uint16_t>(hdr[30] | (hdr[31] << 8));
+      const uint16_t commentLen = static_cast<uint16_t>(hdr[32] | (hdr[33] << 8));
+      const uint32_t local = static_cast<uint32_t>(hdr[42] | (hdr[43] << 8) | (hdr[44] << 16) | (hdr[45] << 24));
+      if (nameLen == 0 || nameLen > 240 || cursor + 46u + nameLen > size) break;
+      uint8_t cdName[240];
+      if (!readExact(f, cursor + 46, cdName, nameLen)) break;
+      if (local + 30u + nameLen <= size) {
+        uint8_t localHdr[30];
+        if (readExact(f, local, localHdr, 30)) {
+          const uint16_t localNameLen = static_cast<uint16_t>(localHdr[26] | (localHdr[27] << 8));
+          if (localNameLen == nameLen) {
+            uint8_t localName[240];
+            if (readExact(f, local + 30, localName, nameLen)) {
+              int diff = 0;
+              for (uint16_t c = 0; c < nameLen; c++) if (localName[c] != cdName[c]) diff++;
+              const int limit = nameLen / 4 > 4 ? nameLen / 4 : 4;
+              if (diff <= limit) {
+                const bool badSig = !(localHdr[0] == 'P' && localHdr[1] == 'K' && localHdr[2] == 3 && localHdr[3] == 4);
+                if (badSig) {
+                  uint8_t pk[4] = {'P', 'K', 3, 4};
+                  f.seek(local);
+                  f.write(pk, 4);
+                  changed = true;
+                }
+                if (diff > 0) {
+                  f.seek(local + 30);
+                  f.write(cdName, nameLen);
+                  changed = true;
+                }
+              }
+            }
+          }
+        }
+      }
+      const uint32_t step = 46u + nameLen + extraLen + commentLen;
+      if (cursor + step < cursor) break;
+      cursor += step;
+    }
+    f.close();
+    return changed;
   }
 
 const char* libraryFullMessage(Ao3LibraryMode mode) {
@@ -195,6 +299,8 @@ bool Ao3IndexActivity::handleConfirm() {
       failureCount = 0;
       repositorySkipCount = 0;
       movedSkipCount = 0;
+      downloadMoveCount = 0;
+      damagedBooks.clear();
       failedBooks.clear();
       failedHashes.clear();
     }
@@ -406,6 +512,10 @@ void Ao3IndexActivity::loop() {
       tickDirIndexing();
       break;
 
+    case State::DIR_REPAIR:
+      tickDirRepair();
+      break;
+
     default:
       break;
   }
@@ -462,6 +572,20 @@ void Ao3IndexActivity::tickSingleScraping() {
     }
   }
   LOG_INF("AO3I", "single post minFree=%u ok=%d", (unsigned)ESP.getMinFreeHeap(), success);
+  if (!loaded || !success) {
+    if (libraryMode_ == Ao3LibraryMode::REGULAR && salvageDamaged(targetPath)) {
+      state = State::SINGLE_COMPLETE;
+      requestUpdate(true);
+      return;
+    }
+    if (libraryMode_ == Ao3LibraryMode::REGULAR && !moveToDownloadAgain(targetPath).empty()) {
+      excludeDownloadAgain();
+      state = State::ERROR;
+      errorMessage = "Could not repair. Moved to Download again.";
+      requestUpdate(true);
+      return;
+    }
+  }
   if (!loaded) {
     state = State::ERROR;
     errorMessage = "Failed to load epub file structure.";
@@ -542,7 +666,7 @@ void Ao3IndexActivity::tickDirDiscovery() {
     file.getName(name, sizeof(name));
 
     if (file.isDirectory()) {
-      if (name[0] != '.' && depth < 5 && strcmp(name, "System Volume Information") != 0 && strcmp(name, ".crosspoint") != 0 && !(relDir.empty() && strcmp(name, "Read") == 0)) {
+      if (name[0] != '.' && depth < 5 && strcmp(name, "System Volume Information") != 0 && strcmp(name, ".crosspoint") != 0 && !(relDir.empty() && (strcmp(name, "Read") == 0 || strcmp(name, "Download again") == 0))) {
         childScratch.clear();
         if (!relDir.empty()) {
           childScratch.append(relDir);
@@ -641,7 +765,7 @@ void Ao3IndexActivity::startDirIndexing() {
       file.getName(name, sizeof(name));
 
       if (file.isDirectory()) {
-        if (name[0] != '.' && depth < 5 && strcmp(name, "System Volume Information") != 0 && strcmp(name, ".crosspoint") != 0 && !(relDir.empty() && strcmp(name, "Read") == 0)) {
+        if (name[0] != '.' && depth < 5 && strcmp(name, "System Volume Information") != 0 && strcmp(name, ".crosspoint") != 0 && !(relDir.empty() && (strcmp(name, "Read") == 0 || strcmp(name, "Download again") == 0))) {
           childScratch.clear();
           if (!relDir.empty()) {
             childScratch.append(relDir);
@@ -695,19 +819,13 @@ void Ao3IndexActivity::tickDirIndexing() {
   // Batch exhausted. If we got fewer books than requested, this was the last batch.
   // Otherwise there may be more unindexed books, so show the batch complete prompt.
   if (currentBookIndex >= pendingBooks.size()) {
-    if ((int)pendingBooks.size() < batchSize) {
-      state = State::DIR_COMPLETE;
-    } else {
-      state = State::DIR_BATCH_COMPLETE;
-    }
-    requestUpdate(true);
+    finishIndexing((int)pendingBooks.size() < batchSize);
     return;
   }
 
   if (isLibraryFull(targetIndexPath())) {
-    state = State::DIR_COMPLETE;
+    finishIndexing(true);
     errorMessage = libraryFullMessage(libraryMode_);
-    requestUpdate(true);
     return;
   }
 
@@ -761,10 +879,126 @@ void Ao3IndexActivity::tickDirIndexing() {
     failureCount++;
     failedHashes.push_back(static_cast<uint32_t>(std::hash<std::string>{}(filePath)));
     if (failedBooks.size() < 10) failedBooks.push_back(filePath);
+    if (libraryMode_ == Ao3LibraryMode::REGULAR) damagedBooks.push_back(filePath);
   }
 
   currentBookIndex++;
   requestUpdate(true);
+}
+
+void Ao3IndexActivity::finishIndexing(bool lastBatch) {
+  repairThenComplete = lastBatch;
+  if (libraryMode_ == Ao3LibraryMode::REGULAR && !damagedBooks.empty()) {
+    state = State::DIR_REPAIR;
+  } else {
+    state = lastBatch ? State::DIR_COMPLETE : State::DIR_BATCH_COMPLETE;
+  }
+  requestUpdate(true);
+}
+
+void Ao3IndexActivity::tickDirRepair() {
+  if (damagedBooks.empty()) {
+    state = repairThenComplete ? State::DIR_COMPLETE : State::DIR_BATCH_COMPLETE;
+    requestUpdate(true);
+    return;
+  }
+  std::string path = std::move(damagedBooks.back());
+  damagedBooks.pop_back();
+  currentBookTitle = path;
+  if (salvageDamaged(path)) {
+    if (failureCount > 0) failureCount--;
+    successCount++;
+    for (auto it = failedBooks.begin(); it != failedBooks.end(); ++it) {
+      if (*it == path) { failedBooks.erase(it); break; }
+    }
+  } else if (!moveToDownloadAgain(path).empty()) {
+    if (failureCount > 0) failureCount--;
+    downloadMoveCount++;
+    excludeDownloadAgain();
+    for (auto it = failedBooks.begin(); it != failedBooks.end(); ++it) {
+      if (*it == path) { failedBooks.erase(it); break; }
+    }
+  }
+  requestUpdate(true);
+}
+
+bool Ao3IndexActivity::salvageDamaged(const std::string& path) {
+  if (!patchZipHeaders(path)) return false;
+  RenderLock lock;
+  GfxRenderer::FrameBufferLoan loan(renderer);
+  Epub epub(path, "/.crosspoint");
+  if (!epub.load(true, true, true)) return false;
+  currentBookTitle = epub.getTitle();
+  return Ao3Librarian::scrape(epub, /*force=*/true);
+}
+
+std::string Ao3IndexActivity::moveToDownloadAgain(const std::string& src) {
+  std::string root = ao3Folder;
+  while (root.size() > 1 && root.back() == '/') root.pop_back();
+  if (root.empty() || root == "/" || src.size() <= root.size() + 1 ||
+      src.compare(0, root.size(), root) != 0 || src[root.size()] != '/') {
+    return "";
+  }
+  const std::string rel = src.substr(root.size() + 1);
+  if (rel.compare(0, 15, "Download again/") == 0) return "";
+  const std::string archiveRoot = root + "/Download again";
+  const size_t slash = rel.rfind('/');
+  const std::string dstDir = (slash == std::string::npos) ? archiveRoot : archiveRoot + "/" + rel.substr(0, slash);
+  Storage.mkdir(dstDir.c_str(), true);
+
+  std::string dst = archiveRoot + "/" + rel;
+  if (Storage.exists(dst.c_str())) {
+    const std::string filename = (slash == std::string::npos) ? rel : rel.substr(slash + 1);
+    const size_t dot = filename.rfind('.');
+    const std::string base = (dot == std::string::npos) ? filename : filename.substr(0, dot);
+    const std::string ext = (dot == std::string::npos) ? "" : filename.substr(dot);
+    const std::string dirPrefix = dstDir + "/";
+    int suffix = 2;
+    do {
+      dst = dirPrefix + base + " (" + std::to_string(suffix) + ")" + ext;
+      suffix++;
+    } while (Storage.exists(dst.c_str()) && suffix < 100);
+  }
+  if (!Storage.rename(src.c_str(), dst.c_str())) return "";
+  const std::string oldCache =
+      "/.crosspoint/epub_" + std::to_string(static_cast<uint32_t>(std::hash<std::string>{}(src)));
+  const std::string newCache =
+      "/.crosspoint/epub_" + std::to_string(static_cast<uint32_t>(std::hash<std::string>{}(dst)));
+  if (Storage.exists(oldCache.c_str())) Storage.rename(oldCache.c_str(), newCache.c_str());
+  RECENT_BOOKS.updatePath(src, dst, oldCache, newCache);
+  return dst;
+}
+
+void Ao3IndexActivity::excludeDownloadAgain() {
+  if (downloadExcluded) return;
+  std::string root = ao3Folder;
+  while (root.size() > 1 && root.back() == '/') root.pop_back();
+  if (root.empty() || root == "/") return;
+  const std::string excl = root + "/Download again";
+  downloadExcluded = true;
+  bool known = false;
+  for (const auto& folder : excludedFolders) {
+    if (folder == excl) { known = true; break; }
+  }
+  if (!known) excludedFolders.push_back(excl);
+
+  const char* path = "/.crosspoint/ao3_settings.json";
+  if (!Storage.exists(path)) return;
+  String json = Storage.readFile(path);
+  if (json.isEmpty()) return;
+  JsonDocument doc;
+  if (deserializeJson(doc, json)) return;
+  JsonArray arr = doc["excludedFolders"];
+  if (arr.isNull()) arr = doc["excludedFolders"].to<JsonArray>();
+  for (JsonVariant val : arr) {
+    if (val.as<std::string>() == excl) {
+      return;
+    }
+  }
+  arr.add(excl);
+  String out;
+  serializeJson(doc, out);
+  Storage.writeFile(path, out);
 }
 
 // ---------------------------------------------------------------------------
@@ -855,6 +1089,14 @@ void Ao3IndexActivity::render(RenderLock&& lock) {
       renderer.drawCenteredText(SMALL_FONT_ID, centeredContentTop + 157, truncatedTitle.c_str(), true, EpdFontFamily::ITALIC);
     }
   }
+  else if (state == State::DIR_REPAIR) {
+    renderer.drawCenteredText(UI_12_FONT_ID, pageHeight / 2 - 20, "Checking damaged books");
+    std::string name = currentBookTitle;
+    const size_t slash = name.find_last_of('/');
+    if (slash != std::string::npos) name = name.substr(slash + 1);
+    if (name.length() > 30) name = name.substr(0, 28) + "..";
+    renderer.drawCenteredText(SMALL_FONT_ID, pageHeight / 2 + 10, name.c_str(), true, EpdFontFamily::ITALIC);
+  }
   else if (state == State::DIR_BATCH_COMPLETE) {
     char buf[128];
     sprintf(buf, "%zu / %zu books indexed. Index next %d?", successCount + failureCount, unindexedCount, batchSize);
@@ -862,13 +1104,20 @@ void Ao3IndexActivity::render(RenderLock&& lock) {
 
     sprintf(buf, "%zu succeeded, %zu failed", successCount, failureCount);
     renderer.drawCenteredText(SMALL_FONT_ID, pageHeight / 2 + 10, buf);
+    int noteY = pageHeight / 2 + 34;
     if (repositorySkipCount > 0) {
       sprintf(buf, "%zu already in AO3 Repository", repositorySkipCount);
-      renderer.drawCenteredText(SMALL_FONT_ID, pageHeight / 2 + 34, buf);
+      renderer.drawCenteredText(SMALL_FONT_ID, noteY, buf);
+      noteY += 24;
     }
     if (movedSkipCount > 0) {
       sprintf(buf, "%zu moved to Skipped AO3", movedSkipCount);
-      renderer.drawCenteredText(SMALL_FONT_ID, pageHeight / 2 + (repositorySkipCount > 0 ? 58 : 34), buf);
+      renderer.drawCenteredText(SMALL_FONT_ID, noteY, buf);
+      noteY += 24;
+    }
+    if (downloadMoveCount > 0) {
+      sprintf(buf, "%zu moved to Download again", downloadMoveCount);
+      renderer.drawCenteredText(SMALL_FONT_ID, noteY, buf);
     }
 
     if (!mappedInput.hasTouch()) {
@@ -890,13 +1139,20 @@ void Ao3IndexActivity::render(RenderLock&& lock) {
     char buf[128];
     sprintf(buf, "%zu book/s processed (%zu succeeded, %zu failed).", successCount + failureCount, successCount, failureCount);
     renderer.drawCenteredText(SMALL_FONT_ID, pageHeight / 2 + 10, buf);
+    int noteY = pageHeight / 2 + 34;
     if (repositorySkipCount > 0) {
       sprintf(buf, "%zu already in AO3 Repository", repositorySkipCount);
-      renderer.drawCenteredText(SMALL_FONT_ID, pageHeight / 2 + 34, buf);
+      renderer.drawCenteredText(SMALL_FONT_ID, noteY, buf);
+      noteY += 24;
     }
     if (movedSkipCount > 0) {
       sprintf(buf, "%zu moved to Skipped AO3", movedSkipCount);
-      renderer.drawCenteredText(SMALL_FONT_ID, pageHeight / 2 + (repositorySkipCount > 0 ? 58 : 34), buf);
+      renderer.drawCenteredText(SMALL_FONT_ID, noteY, buf);
+      noteY += 24;
+    }
+    if (downloadMoveCount > 0) {
+      sprintf(buf, "%zu moved to Download again", downloadMoveCount);
+      renderer.drawCenteredText(SMALL_FONT_ID, noteY, buf);
     }
 
     if (!mappedInput.hasTouch()) {

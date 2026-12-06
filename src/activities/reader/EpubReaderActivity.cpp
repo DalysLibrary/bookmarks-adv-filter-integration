@@ -364,6 +364,7 @@ void EpubReaderActivity::openDictionaryWordSelect() {
 
 void EpubReaderActivity::loop() {
   if (!epub) { finish(); return; }
+  rememberBookOnceRendered();
 
   if (skipNextButtonCheck) {
     skipNextButtonCheck = false;
@@ -1466,6 +1467,7 @@ void EpubReaderActivity::renderBook() {
     renderContents(std::move(p), orientedMarginTop, orientedMarginRight, orientedMarginBottom, orientedMarginLeft);
     LOG_DBG("ERS", "Rendered page in %dms", millis() - start);
     lastRenderCompleteMs = millis();
+    markPageRendered();
   }
 
   if (currentSpineIndex != lastSavedSpineIndex || section->currentPage != lastSavedPage ||

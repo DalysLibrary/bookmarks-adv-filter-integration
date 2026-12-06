@@ -538,6 +538,14 @@ fui::Rect KeyboardEntryActivity::keyboardRect() const {
 }
 
 void KeyboardEntryActivity::loop() {
+  // The header back arrow is a tap that MappedInput turns into Back. Check it
+  // before the key grid, which otherwise treats every tap as a key press and
+  // returns without leaving the screen.
+  if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+    onCancel();
+    return;
+  }
+
   int tx = 0;
   int ty = 0;
 
@@ -721,10 +729,6 @@ void KeyboardEntryActivity::loop() {
     }
     confirmHeld = false;
     confirmLongHandled = false;
-  }
-
-  if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-    onCancel();
   }
 
   if (hintVisible && !cursorMode && millis() - hintShowTime > 4000) {

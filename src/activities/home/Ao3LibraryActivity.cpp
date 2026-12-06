@@ -873,7 +873,9 @@ void Ao3LibraryActivity::loop() {
           const int mark = std::min(22, std::max(16, filterRowH_[rowHit] - 4));
           const int markX = 12 + 2;
           const int markY = filterRowY_[rowHit] + (filterRowH_[rowHit] - mark) / 2;
-          if (tx >= markX && tx < markX + mark && ty >= markY && ty < markY + mark) {
+          // The drawn box is small. Accept a tap a little outside it, still on
+          // the left of the row, so the X clears instead of opening the filter.
+          if (tx >= markX - 6 && tx < markX + mark + 14 && ty >= markY - 6 && ty < markY + mark + 6) {
             const int clearRow = clearRowForName(rowHit);
             if (clearRow >= 0) overlayRowIndex = clearRow;
           }
@@ -1680,7 +1682,7 @@ void Ao3LibraryActivity::renderFilterOverlay() {
   }
   std::string relVal = pendingState.relationshipNoneOnly ? "None" : truncated(pendingState.relationship);
   std::string fandomVal = truncated(pendingState.fandom);
-  std::string textVal = truncated(pendingState.textQuery);
+  std::string textVal = pendingState.textQuery[0] ? truncated(pendingState.textQuery) : "";
 
   const int nameLine = renderer.getLineHeight(UI_12_FONT_ID);
   const int smallLine = renderer.getLineHeight(SMALL_FONT_ID);

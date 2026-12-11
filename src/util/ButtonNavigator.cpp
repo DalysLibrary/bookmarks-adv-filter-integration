@@ -65,7 +65,9 @@ void ButtonNavigator::onFrontPreviousContinuous(const Callback& callback) {
 
 void ButtonNavigator::onSideNextContinuous(const Callback& callback) { onContinuous(getSideNextButtons(), callback); }
 
-void ButtonNavigator::onSidePreviousContinuous(const Callback& callback) { onContinuous(getSidePreviousButtons(), callback); }
+void ButtonNavigator::onSidePreviousContinuous(const Callback& callback) {
+  onContinuous(getSidePreviousButtons(), callback);
+}
 
 void ButtonNavigator::onPress(const Buttons& buttons, const Callback& callback) {
   const bool wasPressed = std::any_of(buttons.begin(), buttons.end(), [](const MappedInputManager::Button button) {

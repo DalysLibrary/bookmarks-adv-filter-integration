@@ -11,10 +11,12 @@ permissions:
 jobs:
   clang-format:
     runs-on: ubuntu-latest
+
     steps:
       - uses: actions/checkout@v6
         with:
           submodules: recursive
+          fetch-depth: 0
 
       - uses: actions/setup-python@v6
         with:
@@ -28,13 +30,41 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang-format-21
 
-      - name: Run clang-format
+      - name: Check formatting of PR files
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+
+          git diff --name-only --diff-filter=ACMR -z "$BASE_SHA" HEAD -- \
+            '*.c' '*.cpp' '*.h' '*.hpp' > /tmp/changed_cpp_files
+
+          if [ ! -s /tmp/changed_cpp_files ]; then
+            echo "No changed C/C++ files to check."
+            exit 0
+          fi
+
+          echo "Formatting changed C/C++ files..."
+
+          xargs -0 -r clang-format-21 -style=file -i < /tmp/changed_cpp_files
+
+          if ! git diff --exit-code; then
+            echo "Formatting differences found in PR files."
+            exit 1
+          fi
+
+          echo "Clang-format check passed."
+
+      - name: Check formatting on non-PR runs
+        if: github.event_name != 'pull_request'
         run: |
           PATH="/usr/lib/llvm-21/bin:$PATH" ./bin/clang-format-fix
-          git diff --exit-code || (echo "Please run 'bin/clang-format-fix' to fix formatting issues" && exit 1)
+          git diff --exit-code
 
   cppcheck:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+
     steps:
       - uses: actions/checkout@v6
         with:
@@ -80,6 +110,7 @@ jobs:
   build:
     name: Build ${{ matrix.env }}
     runs-on: ubuntu-latest
+
     strategy:
       fail-fast: false
       matrix:
@@ -96,6 +127,7 @@ jobs:
             asset: firmware-x4c.bin
           - env: papermono
             asset: firmware-papermono.bin
+
     steps:
       - uses: actions/checkout@v6
         with:
@@ -152,8 +184,8 @@ jobs:
       - name: Extract firmware stats
         run: |
           set -euo pipefail
-          ram_line="$(grep -E "RAM:\\s" -m1 pio.log || true)"
-          flash_line="$(grep -E "Flash:\\s" -m1 pio.log || true)"
+          ram_line="$(grep -E "RAM:\s" -m1 pio.log || true)"
+          flash_line="$(grep -E "Flash:\s" -m1 pio.log || true)"
           echo "ram_line=${ram_line}" >> "$GITHUB_OUTPUT"
           echo "flash_line=${flash_line}" >> "$GITHUB_OUTPUT"
           {
@@ -171,6 +203,7 @@ jobs:
 
   unit-tests:
     runs-on: ubuntu-latest
+
     steps:
       - uses: actions/checkout@v6
         with:
@@ -196,8 +229,8 @@ jobs:
       - name: Run tests
         run: ctest --test-dir build/test --output-on-failure -j
 
-  # This job is used as the PR required actions check, allows for changes to other steps in the future without breaking
-  # PR requirements.
+  # This job is used as the PR required actions check, allowing changes
+  # to other steps in the future without breaking PR requirements.
   test-status:
     name: Test Status
     needs:
@@ -207,10 +240,12 @@ jobs:
       - unit-tests
     if: always()
     runs-on: ubuntu-latest
+
     steps:
       - name: Fail because needed jobs failed
-        # Fail if any job failed or was cancelled (skipped jobs are ok)
+        # Fail if any job failed or was cancelled (skipped jobs are okay).
         if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
         run: exit 1
+
       - name: Success
         run: exit 0

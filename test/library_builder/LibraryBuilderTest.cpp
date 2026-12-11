@@ -99,6 +99,21 @@ TEST_F(LibraryBuilderTest, DirectoryEntriesAreEnumeratedOnce) {
   EXPECT_EQ(fake::directoryEntriesByPath["/folder/c.txt"], 1u);
 }
 
+TEST_F(LibraryBuilderTest, Ao3LibraryFolderIsExcludedFromRegularLibraryIndex) {
+  fake::add("/.crosspoint/ao3_settings.json", R"({"ao3Folder":"/AO3 Fanfiction"})");
+  fake::add("/AO3 Fanfiction/fic.epub");
+  fake::add("/Books/novel.epub");
+
+  ASSERT_TRUE(buildLibraryIndex("/", stats, false));
+
+  LibraryIndexFile index;
+  ASSERT_TRUE(index.open(INDEX));
+  EXPECT_EQ(index.bookCount(), 3);
+  for (uint16_t row = 0; row < index.bookCount(); ++row) {
+    EXPECT_NE(pathAt(index, SortOrder::TitleAsc, row), "/AO3 Fanfiction/fic.epub");
+  }
+}
+
 TEST_F(LibraryBuilderTest, DirectoryResumeFailureRetainsPreviousIndex) {
   initial();
   const auto old = fake::files[INDEX]->bytes;

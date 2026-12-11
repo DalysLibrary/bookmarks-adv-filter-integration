@@ -225,6 +225,7 @@ bool isLibraryFull(const char* indexPath = Ao3Paths::MAIN_INDEX) {
 
 void Ao3IndexActivity::onEnter() {
   Activity::onEnter();
+  Ao3Librarian::endTagSearchBatch();
   LOG_INF("AO3I", "enter     maxAlloc=%u free=%u", (unsigned)ESP.getMaxAllocHeap(), (unsigned)ESP.getFreeHeap());
 
   // Initialize FreeInkUI
@@ -237,6 +238,11 @@ void Ao3IndexActivity::onEnter() {
   state = State::HEAP_CHECK;
   initialized = false;
   requestUpdate(true);
+}
+
+void Ao3IndexActivity::onExit() {
+  Ao3Librarian::endTagSearchBatch();
+  Activity::onExit();
 }
 
 // ---------------------------------------------------------------------------
@@ -568,7 +574,9 @@ void Ao3IndexActivity::tickSingleScraping() {
     Epub epub(targetPath, "/.crosspoint");
     loaded = epub.load(true, true, true);
     if (loaded) {
+      Ao3Librarian::beginTagSearchBatch();
       success = Ao3Librarian::scrape(epub, /*force=*/true);
+      Ao3Librarian::endTagSearchBatch();
     }
   }
   LOG_INF("AO3I", "single post minFree=%u ok=%d", (unsigned)ESP.getMinFreeHeap(), success);
@@ -802,11 +810,13 @@ void Ao3IndexActivity::startDirIndexing() {
 
   if (pendingBooks.empty()) {
     // No more unindexed books remain — all done.
+    Ao3Librarian::endTagSearchBatch();
     state = State::DIR_COMPLETE;
     requestUpdate(true);
     return;
   }
 
+  Ao3Librarian::beginTagSearchBatch();
   pendingBooks.shrink_to_fit();
   currentBookIndex = 0;
   batchStartIndex = 0;
@@ -891,6 +901,7 @@ void Ao3IndexActivity::finishIndexing(bool lastBatch) {
   if (libraryMode_ == Ao3LibraryMode::REGULAR && !damagedBooks.empty()) {
     state = State::DIR_REPAIR;
   } else {
+    if (lastBatch) Ao3Librarian::endTagSearchBatch();
     state = lastBatch ? State::DIR_COMPLETE : State::DIR_BATCH_COMPLETE;
   }
   requestUpdate(true);
@@ -898,6 +909,7 @@ void Ao3IndexActivity::finishIndexing(bool lastBatch) {
 
 void Ao3IndexActivity::tickDirRepair() {
   if (damagedBooks.empty()) {
+    if (repairThenComplete) Ao3Librarian::endTagSearchBatch();
     state = repairThenComplete ? State::DIR_COMPLETE : State::DIR_BATCH_COMPLETE;
     requestUpdate(true);
     return;

@@ -3,11 +3,23 @@
 #include <Logging.h>
 
 #include <algorithm>
+#include <cstring>
 #include <memory>
 
 #include "Ao3SearchText.h"
 
 namespace ao3text {
+namespace {
+
+bool parsePrefix(const char prefix[9], uint32_t& hash) {
+  char line[10];
+  memcpy(line, prefix, 9);
+  line[9] = '\0';
+  const char* rest = nullptr;
+  return parseLine(line, hash, &rest);
+}
+
+}  // namespace
 
 bool appendLine(uint32_t hash, const char* path, const char* text) {
   char line[kMaxLineBytes];
@@ -43,28 +55,58 @@ bool pruneToHashes(const std::vector<uint32_t>& liveHashes) {
     return false;
   }
 
-  auto splitter = std::unique_ptr<LineSplitter>(new LineSplitter());  // ~1 KB: kept off the stack
   bool writeOk = true;
-  const auto onLine = [&](const char* line, size_t len) {
-    if (!writeOk) return;
-    uint32_t hash;
-    const char* rest;
-    if (!parseLine(line, hash, &rest)) return;
-    if (!std::binary_search(liveHashes.begin(), liveHashes.end(), hash)) return;
-    if (out.write(reinterpret_cast<const uint8_t*>(line), len) != len ||
-        out.write(reinterpret_cast<const uint8_t*>("\n"), 1) != 1) {
-      writeOk = false;
+  uint8_t outBuf[512];
+  size_t outLen = 0;
+  const auto flushOut = [&]() {
+    if (!writeOk || outLen == 0) return;
+    if (out.write(outBuf, outLen) != outLen) writeOk = false;
+    outLen = 0;
+  };
+  const auto emit = [&](const uint8_t* data, size_t len) {
+    for (size_t i = 0; writeOk && i < len; ++i) {
+      outBuf[outLen++] = data[i];
+      if (outLen == sizeof(outBuf)) flushOut();
     }
+  };
+
+  char prefix[9];
+  uint8_t prefixLen = 0;
+  bool keep = false;
+  const auto decide = [&]() {
+    uint32_t hash = 0;
+    keep = prefixLen == sizeof(prefix) && parsePrefix(prefix, hash) &&
+           std::binary_search(liveHashes.begin(), liveHashes.end(), hash);
+    if (keep) emit(reinterpret_cast<const uint8_t*>(prefix), sizeof(prefix));
+  };
+  const auto finishLine = [&]() {
+    if (keep) emit(reinterpret_cast<const uint8_t*>("\n"), 1);
+    prefixLen = 0;
+    keep = false;
   };
 
   char chunk[512];
   int got;
   int rounds = 0;
   while (writeOk && (got = in.read(chunk, sizeof(chunk))) > 0) {
-    splitter->feed(chunk, static_cast<size_t>(got), onLine);
+    for (int i = 0; writeOk && i < got; ++i) {
+      const char c = chunk[i];
+      if (c == '\n') {
+        finishLine();
+      } else if (c != '\r' && prefixLen < sizeof(prefix)) {
+        prefix[prefixLen++] = c;
+        if (prefixLen == sizeof(prefix)) decide();
+      } else if (keep) {
+        emit(reinterpret_cast<const uint8_t*>(&c), 1);
+      }
+    }
     if ((++rounds & 7) == 0) yield();
   }
-  if (writeOk) splitter->finish(onLine);
+  if (writeOk && prefixLen != 0) {
+    if (prefixLen < sizeof(prefix)) decide();
+    if (keep) emit(reinterpret_cast<const uint8_t*>("\n"), 1);
+  }
+  flushOut();
   in.close();
   out.close();
 
@@ -93,72 +135,124 @@ void loadHashes(std::vector<uint32_t>& out) {
   if (!Storage.exists(kSearchTextPath)) return;
   HalFile f;
   if (!Storage.openFileForRead("AO3T", kSearchTextPath, f)) return;
+  const size_t estimatedRows = std::min(kSearchBookCapacity, std::max<size_t>(16, f.size() / 128));
+  if (out.capacity() < estimatedRows) out.reserve(estimatedRows);
 
-  auto splitter = std::unique_ptr<LineSplitter>(new LineSplitter());
-  const auto onLine = [&out](const char* line, size_t) {
-    uint32_t hash;
-    const char* rest;
-    if (parseLine(line, hash, &rest)) out.push_back(hash);
+  // Only the fixed nine-byte prefix is needed. Do not buffer the rest of a
+  // Windows-generated row: a complete dc:subject list can be many kilobytes.
+  char prefix[9];
+  uint8_t prefixLen = 0;
+  const auto finishLine = [&]() {
+    uint32_t hash = 0;
+    if (prefixLen == sizeof(prefix) && parsePrefix(prefix, hash)) out.push_back(hash);
+    prefixLen = 0;
   };
-
   char chunk[512];
   int got;
   int rounds = 0;
   while ((got = f.read(chunk, sizeof(chunk))) > 0) {
-    splitter->feed(chunk, static_cast<size_t>(got), onLine);
+    for (int i = 0; i < got; ++i) {
+      const char c = chunk[i];
+      if (c == '\n') finishLine();
+      else if (c != '\r' && prefixLen < sizeof(prefix)) prefix[prefixLen++] = c;
+    }
     if ((++rounds & 7) == 0) yield();
   }
-  splitter->finish(onLine);
+  if (prefixLen != 0) finishLine();
   f.close();
 
   std::sort(out.begin(), out.end());
   out.erase(std::unique(out.begin(), out.end()), out.end());
 }
 
-void collectHits(const ao3search::Query& query, std::vector<Hit>& hits) {
+void collectHits(const ao3search::Query& query, HitVector& hits) {
   hits.clear();
   if (query.empty() || !Storage.exists(kSearchTextPath)) return;
+  if (hits.capacity() < kSearchBookCapacity) hits.reserve(kSearchBookCapacity);
   HalFile f;
   if (!Storage.openFileForRead("AO3T", kSearchTextPath, f)) return;
 
+  // Search arbitrarily long PC-generated rows with bounded memory. The tail
+  // overlap is larger than the longest retained query term even when every
+  // source character is four-byte UTF-8, so words and phrases crossing a
+  // chunk boundary still match.
+  constexpr size_t kRawBytes = 512;
+  constexpr size_t kOverlapBytes = 224;
   struct Work {
-    LineSplitter splitter;
-    char folded[kMaxLineBytes];
+    char prefix[9];
+    uint8_t prefixLen = 0;
+    uint32_t hash = 0;
+    bool valid = false;
+    char raw[512];
+    size_t rawLen = 0;
+    char folded[513];
+    uint8_t mask = 0;
   };
   auto work = std::unique_ptr<Work>(new Work());
   uint16_t seq = 0;
   bool warned = false;
 
-  const auto onLine = [&](const char* line, size_t) {
-    uint32_t hash;
-    const char* rest;
-    if (!parseLine(line, hash, &rest)) return;
+  const auto searchChunk = [&]() {
+    if (!work->valid || work->rawLen == 0) return;
+    ao3search::foldInto(work->folded, sizeof(work->folded), work->raw, work->rawLen);
+    work->mask = static_cast<uint8_t>(work->mask | query.foundMask(work->folded));
+  };
+  const auto compactChunk = [&]() {
+    searchChunk();
+    const size_t keep = std::min(work->rawLen, kOverlapBytes);
+    if (keep != 0) memmove(work->raw, work->raw + work->rawLen - keep, keep);
+    work->rawLen = keep;
+  };
+  const auto finishLine = [&]() {
+    if (work->valid) searchChunk();
+    if (work->valid) {
     if (hits.size() >= kMaxHits) {
       resolveHits(hits);  // squeeze out old duplicates; the newest line of each book is kept
       if (hits.size() >= kMaxHits) {
         if (!warned) {
           warned = true;
-          LOG_ERR("AO3T", "tag file exceeds combined main/bookmark search capacity; run Library Cleanup");
+          LOG_ERR("AO3T", "tag file exceeds combined library search capacity; run Library Cleanup");
         }
-        return;
+          work->prefixLen = 0;
+          work->valid = false;
+          work->rawLen = 0;
+          work->mask = 0;
+          return;
+        }
       }
+      hits.push_back(Hit{work->hash, seq++, work->mask});
     }
-    ao3search::foldInto(work->folded, sizeof(work->folded), rest);
-    Hit hit;
-    hit.hash = hash;
-    hit.seq = seq++;
-    hit.mask = query.foundMask(work->folded);
-    hits.push_back(hit);
+    work->prefixLen = 0;
+    work->valid = false;
+    work->rawLen = 0;
+    work->mask = 0;
   };
 
   char chunk[512];
   int got;
   int rounds = 0;
   while ((got = f.read(chunk, sizeof(chunk))) > 0) {
-    work->splitter.feed(chunk, static_cast<size_t>(got), onLine);
+    for (int i = 0; i < got; ++i) {
+      const char c = chunk[i];
+      if (c == '\n') {
+        finishLine();
+        continue;
+      }
+      if (c == '\r') continue;
+      if (work->prefixLen < sizeof(work->prefix)) {
+        work->prefix[work->prefixLen++] = c;
+        if (work->prefixLen == sizeof(work->prefix)) {
+          work->valid = parsePrefix(work->prefix, work->hash);
+        }
+        continue;
+      }
+      if (!work->valid) continue;
+      work->raw[work->rawLen++] = c;
+      if (work->rawLen == kRawBytes) compactChunk();
+    }
     if ((++rounds & 7) == 0) yield();
   }
-  work->splitter.finish(onLine);
+  if (work->prefixLen != 0 || work->rawLen != 0) finishLine();
   f.close();
 
   resolveHits(hits);

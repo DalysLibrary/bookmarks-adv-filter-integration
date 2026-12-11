@@ -29,9 +29,11 @@ struct SortFilterState {
     uint8_t  statusMask = 0x07;      // bits 0-2 all on: Unread, Reading, Finished. Untick hides that one.
     uint8_t  publicationMask = 0x0F; // bit0 WIP, bit1 waiting, bit2 new chapter, bit3 author finished. All on means no AO3 filter.
     CombineMode combine = CombineMode::ALL;
+    // Legacy pre-1.7 key retained for state-file migration. New code mirrors
+    // query into it when saving so older builds can still open the state file.
     char     textQuery[32] = {};
-    // Compatibility fields required by Ao3FilterPanel (advanced search UI).
-    // query / searchIn are the panel's search text and scope; explicitFilter is the rating toggle.
+    // Native AvesO3 1.7 library search state. Scope: 0 All, 1 Title,
+    // 2 Author, 3 Series. In All, TSV path/tag text is searched as well.
     char     query[32] = {};
     uint8_t  searchIn = 0;
     uint8_t  explicitFilter = 0;

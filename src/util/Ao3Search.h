@@ -21,6 +21,14 @@ constexpr size_t kWordBytes = 48;  // bytes kept per term (including the termina
 // field into the next. Tag text and file path are separated by a TAB in the tag file, tags by commas.
 constexpr char kFieldSeparator = '\x1f';
 
+// Compact-index fields used by the native AvesO3 scope chips. All additionally
+// includes this mod's fandom and relationship fields.
+constexpr uint8_t kFieldTitle = 0x01;
+constexpr uint8_t kFieldAuthor = 0x02;
+constexpr uint8_t kFieldSeries = 0x04;
+constexpr uint8_t kFieldAdvanced = 0x08;
+constexpr uint8_t kFieldAll = kFieldTitle | kFieldAuthor | kFieldSeries | kFieldAdvanced;
+
 // Bucket for the "Title starts with" / "Author starts with" filter:
 //   'A'..'Z'  the first letter, with accents ignored ("Élan" -> 'E', "Łódź" -> 'L')
 //   '#'       digits, symbols and alphabets other than Latin (Greek, Cyrillic, CJK, ...)
@@ -68,6 +76,6 @@ class Query {
 bool recordMatches(const Query& query, const CompactIndexRecord& rec);
 
 // Same text as recordMatches() would search, reported as a word mask (see Query::foundMask).
-uint8_t recordFoundMask(const Query& query, const CompactIndexRecord& rec);
+uint8_t recordFoundMask(const Query& query, const CompactIndexRecord& rec, uint8_t fields = kFieldAll);
 
 }  // namespace ao3search

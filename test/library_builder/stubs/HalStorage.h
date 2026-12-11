@@ -207,6 +207,11 @@ class HalStorage {
   bool openFileForWrite(const char* module, const std::string& path, HalFile& file) {
     return openFileForWrite(module, path.c_str(), file);
   }
+  std::string readFile(const char* path) const {
+    const auto found = fake::files.find(path);
+    if (found == fake::files.end()) return {};
+    return std::string(found->second->bytes.begin(), found->second->bytes.end());
+  }
   bool remove(const char* path) { return fake::files.erase(path) != 0; }
   bool rename(const char* from, const char* to) {
     if (fake::fail(fake::failRename) || !exists(from) || exists(to)) return false;

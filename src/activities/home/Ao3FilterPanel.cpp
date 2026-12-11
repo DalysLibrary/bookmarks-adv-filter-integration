@@ -676,6 +676,20 @@ Ao3FilterPanel::LoopOutcome Ao3FilterPanel::loop() {
   }
 
   // --- STATE: PICKERS ---
+  // Button::Back also represents a left-edge inward swipe. Check it before
+  // wasSwipe() so the generic decoder cannot consume the gesture first.
+  if (mappedInput_.wasReleased(MappedInputManager::Button::Back)) {
+    if (state_ == State::RATING_STATUS_PICKER) {
+      if ((pendingState_.statusMask & 0x07) == 0) pendingState_.statusMask = 0x07;
+      overlayRowIndex_ = nextSelectableRow(overlayRowIndex_, +1);
+    }
+    uiHost_.closeRouting();
+    pickerRowItems_.clear();
+    state_ = State::OVERLAY;
+    hostActivity_.requestUpdate(true);
+    return LoopOutcome::HANDLED;
+  }
+
   // 1. Route touch tap via FreeInkApp
   const auto route = uiHost_.routeTouch(mappedInput_);
   if (route.routed && uiHost_.app.invalidated()) {
@@ -699,22 +713,7 @@ Ao3FilterPanel::LoopOutcome Ao3FilterPanel::loop() {
     return LoopOutcome::HANDLED;
   }
 
-  // 3. Back button (also triggered by touch left-to-right edge swipe gesture)
-  if (mappedInput_.wasReleased(MappedInputManager::Button::Back)) {
-    if (state_ == State::RATING_STATUS_PICKER) {
-      if ((pendingState_.statusMask & 0x07) == 0) {
-        pendingState_.statusMask = 0x07;
-      }
-      overlayRowIndex_ = nextSelectableRow(overlayRowIndex_, +1);
-    }
-    uiHost_.closeRouting();
-    pickerRowItems_.clear();
-    state_ = State::OVERLAY;
-    hostActivity_.requestUpdate(true);
-    return LoopOutcome::HANDLED;
-  }
-
-  // 4. Physical button navigation using ButtonNavigator and ListNav
+  // 3. Physical button navigation using ButtonNavigator and ListNav
   const int total = static_cast<int>(pickerItems_.size());
   if (total > 0) {
     buttonNavigator_.onNextPress([this, total] {

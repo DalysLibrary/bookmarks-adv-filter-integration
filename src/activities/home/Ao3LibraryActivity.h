@@ -68,6 +68,8 @@ class Ao3LibraryActivity final : public Activity, private UiAppHost {
     FILTER_PANEL,
     FANDOM_PICKER,
     RELATIONSHIP_PICKER,
+    SEARCH_OPTIONS_PICKER,
+    SAVED_SEARCH_PICKER,
     LETTER_GRID,
     STATUS_TICKS,
     MANAGE_PANEL
@@ -183,4 +185,5 @@ class Ao3LibraryActivity final : public Activity, private UiAppHost {
   void commitPendingFilters();
   void clearAllFilters();
   void clearFandomFilter();
+  void openSearchKeyboard();
 };

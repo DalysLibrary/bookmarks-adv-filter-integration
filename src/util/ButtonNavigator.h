@@ -59,7 +59,7 @@ class ButtonNavigator final {
   [[nodiscard]] static int nextPageIndex(int currentIndex, int totalItems, int itemsPerPage);
   [[nodiscard]] static int previousPageIndex(int currentIndex, int totalItems, int itemsPerPage);
 
-[[nodiscard]] static int nextFourIndex(int currentIndex, int totalItems);
+  [[nodiscard]] static int nextFourIndex(int currentIndex, int totalItems);
   [[nodiscard]] static int previousFourIndex(int currentIndex, int totalItems);
 
   [[nodiscard]] static int nextThreeIndex(int currentIndex, int totalItems);

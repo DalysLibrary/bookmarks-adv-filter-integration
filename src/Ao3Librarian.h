@@ -81,9 +81,15 @@ class Ao3Librarian {
   static bool hasRoom(const char* indexPath);
 
   // /.crosspoint/ao3_tag_text.tsv — the same file the computer indexer writes.
-  // One line: 8 hex digits, the book path, then the tag text.
+  // One line: 8 hex digits, the book path, then the tag text. Reader indexing
+  // only adds a row when the PC indexer has not already supplied one, so a
+  // complete Windows-generated row is never replaced by compact firmware data.
   static const char* kTagSearchPath;
-  static void appendTagSearch(uint32_t hash, const char tags[4][16]);
+  // Directory indexing loads the existing hash set once, then reuses it for
+  // every book in the batch. This avoids one full SD-card TSV scan per EPUB.
+  static void beginTagSearchBatch();
+  static void endTagSearchBatch();
+  static void appendTagSearch(const Epub& epub, uint32_t hash, const char tags[4][16]);
   static bool rebuildTagSearch();
   using TagSearchFn = void (*)(uint32_t hash, const char* text, size_t textLen, void* ctx);
   static void scanTagSearch(TagSearchFn fn, void* ctx);

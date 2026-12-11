@@ -5,9 +5,9 @@
 
 namespace ao3text {
 
-constexpr size_t kLineBytes = 1536;     // longest line of page text that is looked at (long tag lists)
-constexpr size_t kTextBytes = 520;      // longest result
-constexpr size_t kValueBytes = 480;     // longest single list (all additional tags of one book)
+constexpr size_t kLineBytes = 1536;  // longest line of page text that is looked at (long tag lists)
+constexpr size_t kTextBytes = 520;  // longest result
+constexpr size_t kValueBytes = 480;  // longest single list (all additional tags of one book)
 constexpr size_t kMaxScanBytes = 16384;  // stop reading a page after this many bytes
 
 // Pulls the author's free-text tags ("Additional Tags:", and "Genre:" on FanFicFare epubs) out of the preface page

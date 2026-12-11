@@ -51,6 +51,7 @@ class Ao3EndOfBookActivity final : public UiListActivity {
     ROW_AO3_PAGE,
     ROW_SERIES,
     ROW_UPDATE,
+    ROW_MARK_FINISHED,
     ROW_BOOKMARK,
     ROW_READ_INDEX,
     ROW_ARCHIVE
@@ -59,6 +60,7 @@ class Ao3EndOfBookActivity final : public UiListActivity {
   bool isBookmarked = false;
   bool inReadIndex = false;
   bool inReadFolder = false;
+  bool statusFinished = false;
   Ao3LibraryMode libraryMode = Ao3LibraryMode::REGULAR;  // the library the user came from
   bool fileMoved = false;  // bookmark toggled: any reader below still points at the old path
 

@@ -13,16 +13,14 @@ constexpr uint8_t kLabelGroup[kLabelCount] = {0, 1};
 
 // Other labels found on AO3 and FanFicFare pages. A line that starts with one of these is not the value list of an
 // empty label on the line before it.
-constexpr const char* kOtherLabels[] = {"Rating",     "Archive Warning", "Archive Warnings", "Warning",   "Warnings",
-                                        "Language",   "Stats",           "Series",           "Summary",   "Published",
-                                        "Updated",    "Words",           "Chapters",         "Status",    "Title",
-                                        "Author",     "Publisher",       "Packaged",         "Completed", "Category",
-                                        "Fandom",     "Fandoms",         "Relationship",     "Relationships",
-                                        "Character",  "Characters"};
+constexpr const char* kOtherLabels[] = {
+    "Rating", "Archive Warning", "Archive Warnings", "Warning", "Warnings", "Language", "Stats", "Series", "Summary",
+    "Published", "Updated", "Words", "Chapters", "Status", "Title", "Author", "Publisher", "Packaged", "Completed",
+    "Category", "Fandom", "Fandoms", "Relationship", "Relationships", "Character", "Characters"};
 
-constexpr const char* kBreakingTags[] = {"p",  "div", "li", "ul", "ol",   "dl",         "tr",   "td",
-                                         "th", "table", "br", "hr", "blockquote", "h1", "h2",   "h3",
-                                         "h4", "h5",  "h6", "body", "html", "head",     "section"};
+constexpr const char* kBreakingTags[] = {"p", "div", "li", "ul", "ol", "dl", "tr", "td",
+                                         "th", "table", "br", "hr", "blockquote", "h1", "h2", "h3",
+                                         "h4", "h5", "h6", "body", "html", "head", "section"};
 
 bool isAlnum(uint8_t c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
 char lowerAscii(char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c + 32) : c; }
@@ -69,9 +67,9 @@ uint32_t decodeEntity(const char* e, size_t n) {
     const char* name;
     uint32_t cp;
   };
-  static const Named kNamed[] = {{"amp", '&'},      {"lt", '<'},        {"gt", '>'},        {"quot", '"'},
-                                 {"apos", '\''},    {"nbsp", ' '},      {"ndash", 0x2013},  {"mdash", 0x2014},
-                                 {"hellip", 0x2026}, {"lsquo", 0x2018}, {"rsquo", 0x2019},  {"ldquo", 0x201C},
+  static const Named kNamed[] = {{"amp", '&'}, {"lt", '<'}, {"gt", '>'}, {"quot", '"'},
+                                 {"apos", '\''}, {"nbsp", ' '}, {"ndash", 0x2013}, {"mdash", 0x2014},
+                                 {"hellip", 0x2026}, {"lsquo", 0x2018}, {"rsquo", 0x2019}, {"ldquo", 0x201C},
                                  {"rdquo", 0x201D}};
   for (const Named& nm : kNamed) {
     if (strlen(nm.name) == n && memcmp(nm.name, e, n) == 0) return nm.cp;

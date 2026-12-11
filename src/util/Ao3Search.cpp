@@ -321,7 +321,7 @@ bool recordMatches(const Query& query, const CompactIndexRecord& rec) {
   return query.satisfiedBy(recordFoundMask(query, rec));
 }
 
-uint8_t recordFoundMask(const Query& query, const CompactIndexRecord& rec) {
+uint8_t recordFoundMask(const Query& query, const CompactIndexRecord& rec, uint8_t fields) {
   if (query.empty()) return 0;
 
   char hay[320];
@@ -335,12 +335,14 @@ uint8_t recordFoundMask(const Query& query, const CompactIndexRecord& rec) {
     }
   };
   hay[0] = '\0';
-  add(rec.title, sizeof(rec.title));
-  add(rec.author, sizeof(rec.author));
-  add(rec.seriesName, sizeof(rec.seriesName));
-  add(rec.fandom, sizeof(rec.fandom));
-  add(rec.relationship1, sizeof(rec.relationship1));
-  add(rec.relationship2, sizeof(rec.relationship2));
+  if (fields & kFieldTitle) add(rec.title, sizeof(rec.title));
+  if (fields & kFieldAuthor) add(rec.author, sizeof(rec.author));
+  if (fields & kFieldSeries) add(rec.seriesName, sizeof(rec.seriesName));
+  if (fields & kFieldAdvanced) {
+    add(rec.fandom, sizeof(rec.fandom));
+    add(rec.relationship1, sizeof(rec.relationship1));
+    add(rec.relationship2, sizeof(rec.relationship2));
+  }
   return query.foundMask(hay);
 }
 

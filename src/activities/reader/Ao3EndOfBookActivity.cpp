@@ -15,7 +15,10 @@
 
 #include "Ao3Librarian.h"
 #include "Ao3LibraryQuery.h"
+#include "BookStatus.h"
 #include "Ao3MarkedForLaterStore.h"
+#include "Ao3NewChaptersStore.h"
+#include "Ao3WipsStore.h"
 #include "activities/network/AO3SyncActivity.h"
 #include "Ao3EndOfBookSeriesActivity.h"
 #include "../home/Ao3LibraryActivity.h"
@@ -26,10 +29,13 @@
 
 #include <FreeInkUIIcon.h>
 #include "components/icons/ao3EndOfBookIcons32.h"
+#include "components/icons/finished.h"
 
 namespace fui = freeink::ui;
 
 namespace {
+const freeink::Icon icon_mark_finished_32 = {32, 32, 16, FinishedIcon};
+
 inline uint32_t fnv1a_local(const char* text) {
   uint32_t hash = 2166136261u;
   while (*text) {
@@ -56,7 +62,6 @@ constexpr int TITLE_TOP_REF = 55;
 constexpr int REF_SCREEN_HEIGHT = 800;
 constexpr int16_t TEXT_SIDE_MARGIN = 30;  // title / series / author / status
 constexpr int16_t AUTHOR_GAP = 15;   // series (or title) -> author
-constexpr int16_t BANNER_LIFT = 12;  // extra space under the kudos banner
 
 // Fits text into at most two wrapped lines. When it overflows, the text is cut
 // on a UTF-8 boundary and ".." is appended. Measuring uses maxLines = 3 so an
@@ -139,6 +144,9 @@ void Ao3EndOfBookActivity::buildActiveRows() {
     const uint32_t pathHash = static_cast<uint32_t>(std::hash<std::string>{}(bookPath));
     inReadIndex = Ao3Librarian::hasLiveHash(Ao3Paths::READ_INDEX, pathHash);
   }
+  const int flags = Ao3Librarian::getRecordFlags(bookPath);
+  statusFinished = flags >= 0 && statusFromIndexFlags(static_cast<uint8_t>(flags)) ==
+                                      static_cast<uint8_t>(BookStatus::FINISHED);
   inReadFolder = Ao3ArchiveHelper::isInAo3ReadFolder(bookPath) ||
                  (Ao3ArchiveHelper::isInReadFolder(bookPath) && !isBookmarked);
   libraryMode = isBookmarked ? Ao3LibraryMode::BOOKMARKS : Ao3LibraryMode::REGULAR;
@@ -150,12 +158,16 @@ void Ao3EndOfBookActivity::buildActiveRows() {
   if (!isCompleted) {
     activeRows.push_back(ROW_UPDATE);
   }
+  if (!statusFinished) activeRows.push_back(ROW_MARK_FINISHED);
   if (inReadFolder) {
     activeRows.push_back(ROW_ARCHIVE);
   } else {
     activeRows.push_back(ROW_BOOKMARK);
     activeRows.push_back(ROW_READ_INDEX);
     activeRows.push_back(ROW_ARCHIVE);
+  }
+  if (!activeRows.empty() && nav.selected >= static_cast<int>(activeRows.size())) {
+    nav.selected = static_cast<int>(activeRows.size()) - 1;
   }
 }
 
@@ -206,7 +218,7 @@ void Ao3EndOfBookActivity::buildScreen(UiScreen& uiScreen) {
   uiScreen.setContentMarginFromScreen(fui::Insets{
       titleTop,
       0,
-      static_cast<int16_t>(metrics.buttonHintsHeight + theme.spaceMd + BANNER_LIFT),
+      static_cast<int16_t>(metrics.buttonHintsHeight + theme.spaceMd),
       0});
 
   // --- Text roles (size comes from the font slot, weight from the flag) ---
@@ -226,9 +238,10 @@ void Ao3EndOfBookActivity::buildScreen(UiScreen& uiScreen) {
   hintStyle.align = fui::TextAlign::Center;
   hintStyle.maxLines = 1;
 
-  fui::TextStyle bannerStyle = theme.smallText;  // 8pt regular, left aligned
-  bannerStyle.align = fui::TextAlign::Left;
-  bannerStyle.maxLines = 3;
+  // Larger than the old 8pt banner and centered in the reading flow.
+  fui::TextStyle kudosStyle = theme.bodyText;
+  kudosStyle.align = fui::TextAlign::Center;
+  kudosStyle.maxLines = 3;
 
   auto iconFor = [this](int i) -> fui::BitmapRef {
     switch (activeRows[i]) {
@@ -236,6 +249,7 @@ void Ao3EndOfBookActivity::buildScreen(UiScreen& uiScreen) {
       case ROW_AO3_PAGE: return fui::bitmapFromIcon(icon_ao3_page_32);
       case ROW_SERIES:   return fui::bitmapFromIcon(icon_series_fic_32);
       case ROW_UPDATE:   return fui::bitmapFromIcon(icon_update_fic_32);
+      case ROW_MARK_FINISHED: return fui::bitmapFromIcon(icon_mark_finished_32);
       case ROW_BOOKMARK: return fui::bitmapFromIcon(isBookmarked ? icon_bookmarkremove_fic_32 : icon_bookmark_fic_32);
       case ROW_READ_INDEX: return fui::bitmapFromIcon(icon_archive_fic_32);
       case ROW_ARCHIVE:  return fui::bitmapFromIcon(icon_archive_fic_32);
@@ -246,23 +260,8 @@ void Ao3EndOfBookActivity::buildScreen(UiScreen& uiScreen) {
   fui::TextStyle buttonText = theme.bodyText;  // 10pt regular, left aligned
   buttonText.align = fui::TextAlign::Left;
 
-  // --- Bottom: kudos banner, sized from its measured text ---
+  // --- Kudos reminder: drawn between the status and the first action ---
   static const char* const kKudosText = "Remember to leave kudos and a comment on the AO3 story page. :)";
-  const fui::Rect content = uiScreen.body();
-  const fui::Rect bannerArea = content.inset(fui::makeInsets(0, theme.spaceLg, 0, theme.spaceLg));
-  const fui::Insets bannerPad = fui::makeInsets(theme.spaceMd);
-  const fui::Size bannerText = fui::measureWrappedText(
-      target, kKudosText, bannerStyle, static_cast<int16_t>(bannerArea.width - bannerPad.left - bannerPad.right));
-  const int16_t bannerHeight = static_cast<int16_t>(bannerText.height + bannerPad.top + bannerPad.bottom);
-
-  const fui::Rect bottomRect = uiScreen.takeBottom(bannerHeight);
-  const fui::Rect bannerBox{bannerArea.x, bottomRect.y, bannerArea.width, bannerHeight};
-
-  const fui::Paint borderPaint = fui::Paint::solid(fui::Color::Black);
-  target.fill(bannerBox, fui::Paint::dither(fui::Color::LightGray), BUTTON_RADIUS);
-  target.stroke(bannerBox, borderPaint, 1, BUTTON_RADIUS);
-  target.text(bannerBox.inset(bannerPad), kKudosText, bannerStyle);
-
   // --- Measure every block first so the free space can be split evenly ---
   const fui::Rect topArea =
       uiScreen.body().inset(fui::makeInsets(0, TEXT_SIDE_MARGIN, 0, TEXT_SIDE_MARGIN));
@@ -294,12 +293,14 @@ void Ao3EndOfBookActivity::buildScreen(UiScreen& uiScreen) {
   const int16_t hintLineH = heightOf(kHintLine1, hintStyle);
   const int16_t hintH = isCompleted ? 0 : static_cast<int16_t>(2 * hintLineH);
   const int16_t statusBlockH = static_cast<int16_t>(statusH + (isCompleted ? 0 : theme.spaceSm + hintH));
+  const int16_t kudosH = heightOf(kKudosText, kudosStyle);
 
   auto labelFor = [this](int i) -> const char* {
     switch (activeRows[i]) {
       case ROW_AO3_PAGE: return "AO3 Page";
       case ROW_SERIES:   return "Series";
       case ROW_UPDATE:   return "Update";
+      case ROW_MARK_FINISHED: return "Mark as Finished";
       case ROW_BOOKMARK: return isBookmarked ? "Remove B." : "Bookmark";
       case ROW_READ_INDEX: return inReadIndex ? "Undo repo" : "Repository";
       case ROW_ARCHIVE:  return inReadFolder ? "Restore" : "Read folder";
@@ -336,13 +337,11 @@ void Ao3EndOfBookActivity::buildScreen(UiScreen& uiScreen) {
   }
   const int16_t topBlockBottom = y;
 
-  // Status block and buttons share the space between the author line and the
-  // banner: three equal gaps puts the status block midway between the title
-  // block and the buttons, and the buttons midway between the status block
-  // and the banner.
-  int16_t freeSpace = static_cast<int16_t>(bannerBox.y - topBlockBottom - statusBlockH - buttonsH);
+  // Status, reminder and buttons share the remaining space. Go Home is the
+  // first button, so the reminder is exactly between the status and Go Home.
+  int16_t freeSpace = static_cast<int16_t>(body.y + body.height - topBlockBottom - statusBlockH - kudosH - buttonsH);
   if (freeSpace < 0) freeSpace = 0;
-  const int16_t gap = static_cast<int16_t>(freeSpace / 3);
+  const int16_t gap = static_cast<int16_t>(freeSpace / 4);
 
   // --- Status block ---
   y = static_cast<int16_t>(topBlockBottom + gap);
@@ -354,8 +353,12 @@ void Ao3EndOfBookActivity::buildScreen(UiScreen& uiScreen) {
     drawLine(kHintLine2, hintStyle, hintLineH, 0);
   }
 
+  // --- Centered kudos reminder ---
+  y = static_cast<int16_t>(topBlockBottom + gap + statusBlockH + gap);
+  target.text(fui::Rect{topArea.x, y, topArea.width, kudosH}, kKudosText, kudosStyle);
+
   // --- Buttons ---
-  int16_t btnY = static_cast<int16_t>(topBlockBottom + gap + statusBlockH + gap);
+  int16_t btnY = static_cast<int16_t>(y + kudosH + gap);
   const int16_t startX = static_cast<int16_t>(body.x + (body.width - btnWidth) / 2);
 
   fui::StyleSet buttonStyles = fui::outlinedButtonStyles(BUTTON_RADIUS);
@@ -475,6 +478,7 @@ void Ao3EndOfBookActivity::activateIndex(int index) {
           if (!res.isCancelled && std::holds_alternative<AO3Result>(res.data)) {
             const auto& ao3Res = std::get<AO3Result>(res.data);
             if (ao3Res.downloaded) {
+              isCompleted = ao3Res.isCompleted;
               epub->saveAo3Info(epub->getAo3WorkId(), ao3Res.scrapedDate, ao3Res.isCompleted);
               Ao3Librarian::setRecordFlag(path, kIndexMetaCompleted, ao3Res.isCompleted);
               std::string cachePath = epub->getCachePath();
@@ -501,8 +505,35 @@ void Ao3EndOfBookActivity::activateIndex(int index) {
             EpubReaderUtils::saveProgress(*epub, spineCount, 0, spineCount, std::nullopt, BookStatus::WAITING_FOR_CHAPTER);
             Ao3Librarian::setRecordStatus(path, static_cast<uint8_t>(BookStatus::WAITING_FOR_CHAPTER));
           }
-          activityManager.goHome();
+          buildActiveRows();
+          requestUpdate(true);
         });
+      break;
+    }
+
+    case ROW_MARK_FINISHED: {
+      // Status only: deliberately no bookmark/repository/archive helper and no
+      // path mutation. Repository and Read folder remain separate actions.
+      auto epub = std::make_unique<Epub>(bookPath, "/.crosspoint");
+      if (epub->load(false, true)) {
+        const int end = epub->getSpineItemsCount();
+        EpubReaderUtils::saveProgress(*epub, end, 0, end, std::nullopt, BookStatus::FINISHED);
+      }
+      Ao3Librarian::setRecordFinished(bookPath, true);
+      Ao3Librarian::setRecordStatus(bookPath, static_cast<uint8_t>(BookStatus::FINISHED));
+      NEW_CHAPTERS_STORE.loadFromFile();
+      NEW_CHAPTERS_STORE.removeByPath(bookPath);
+      NEW_CHAPTERS_STORE.clearEntries();
+      AO3_WIPS_STORE.loadFromFile();
+      AO3_WIPS_STORE.removeBook(bookPath);
+      AO3_WIPS_STORE.clearEntries();
+      {
+        RenderLock lock(*this);
+        GUI.drawPopup(renderer, "Marked as Finished");
+        delay(800);
+      }
+      buildActiveRows();
+      requestUpdate(true);
       break;
     }
 
@@ -563,7 +594,8 @@ void Ao3EndOfBookActivity::activateIndex(int index) {
         if (restored.empty()) { requestUpdate(true); break; }
         bookPath = restored;
         fileMoved = true;
-        returnToLibraryOrBrowser();
+        buildActiveRows();
+        requestUpdate(true);
         break;
       }
       auto handler = [this](const ActivityResult& res) {
@@ -572,7 +604,8 @@ void Ao3EndOfBookActivity::activateIndex(int index) {
         if (moved.empty()) { requestUpdate(true); return; }
         bookPath = moved;
         fileMoved = true;
-        returnToLibraryOrBrowser();
+        buildActiveRows();
+        requestUpdate(true);
       };
       startActivityForResult(std::make_unique<ConfirmationActivity>(
           renderer, mappedInput, "Move to Read Folder?",

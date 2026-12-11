@@ -7,6 +7,7 @@
 
 #include "../Ao3CompactIndexRecord.h"  // per-library capacities
 #include "Ao3Search.h"
+#include "PsramAllocator.h"
 
 // The "search text" file: one line per AO3 book holding what the library index does not keep -- the book's file
 // path (so folder and file names can be searched) and its additional tags (see Ao3TagExtractor).
@@ -18,7 +19,7 @@
 namespace ao3text {
 
 constexpr const char* kSearchTextPath = "/.crosspoint/ao3_tag_text.tsv";
-constexpr size_t kMaxLineBytes = 900;   // longer lines are ignored (path up to 255 + tags up to 480 fit easily)
+constexpr size_t kMaxLineBytes = 900;   // writer limit for reader-generated rows; PC rows may be longer and are streamed
 // One row per book in the main, Bookmarks, and Read indexes. All three use
 // MAX_LIBRARY_BOOKS. The extra quarter covers duplicate lines that resolveHits removes.
 constexpr size_t kSearchBookCapacity = static_cast<size_t>(MAX_LIBRARY_BOOKS) * 3;
@@ -80,12 +81,13 @@ struct Hit {
   uint16_t seq;  // line number; a later line for the same book replaces an earlier one
   uint8_t mask;
 };
+using HitVector = std::vector<Hit, PsramAllocator<Hit>>;
 
 // Sorts by book, lets the last line of each book win, and drops books where no word was found.
-void resolveHits(std::vector<Hit>& hits);
+void resolveHits(HitVector& hits);
 
 // Word mask for one book (0 if it has no line or no word was found). `hits` must have been through resolveHits().
-uint8_t maskFor(const std::vector<Hit>& hits, uint32_t hash);
+uint8_t maskFor(const HitVector& hits, uint32_t hash);
 
 // ---- parts that read and write the SD card (Ao3SearchTextStore.cpp) -------------------------------------------
 
@@ -99,6 +101,6 @@ bool pruneToHashes(const std::vector<uint32_t>& liveHashes);
 void loadHashes(std::vector<uint32_t>& out);
 
 // Reads the file once and fills `hits` for `query` (already resolved). A missing file is not an error: no hits.
-void collectHits(const ao3search::Query& query, std::vector<Hit>& hits);
+void collectHits(const ao3search::Query& query, HitVector& hits);
 
 }  // namespace ao3text

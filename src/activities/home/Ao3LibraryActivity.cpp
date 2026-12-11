@@ -3,6 +3,9 @@
 #include "../Ao3ArchiveHelper.h"
 #include "../../Ao3TagMergeStore.h"
 #include "../../Ao3Librarian.h"
+#include "../../Ao3SavedSearchStore.h"
+#include "../../util/Ao3Search.h"
+#include "../../util/Ao3SearchText.h"
 #include <Epub.h>
 #include <FsHelpers.h>
 #include <HalStorage.h>
@@ -263,7 +266,7 @@ bool nameRowHasSelection(const SortFilterState& state, int row) {
     case FR_STATUS:
       return (state.statusMask & kReadingAll) != kReadingAll ||
              (state.publicationMask & kAo3All) != kAo3All;
-    case FR_TEXT: return state.textQuery[0] != '\0';
+    case FR_TEXT: return state.query[0] != '\0';
     default: return false;
   }
 }
@@ -996,22 +999,19 @@ void Ao3LibraryActivity::loop() {
         pendingState.statusMask = kReadingAll;
         pendingState.publicationMask = kAo3All;
       } else if (overlayRowIndex == FR_TEXT) {
-        startActivityForResult(
-            std::make_unique<KeyboardEntryActivity>(renderer, mappedInput, "Find text or tag", pendingState.textQuery,
-                                                    31),
-            [this](const ActivityResult& res) {
-              if (!res.isCancelled) {
-                if (const auto* typed = std::get_if<KeyboardResult>(&res.data)) {
-                  strncpy(pendingState.textQuery, typed->text.c_str(), 31);
-                  pendingState.textQuery[31] = '\0';
-                  sanitizeTextQuery(pendingState.textQuery, sizeof(pendingState.textQuery));
-                }
-              }
-              screenState = ScreenState::FILTER_PANEL;
-              requestUpdate(true);
-            });
+        pickerItems = {"Edit query", "Search in: All", "Search in: Title", "Search in: Author",
+                       "Search in: Series"};
+        const bool saved = pendingState.query[0] != '\0' &&
+                           Ao3SavedSearchStore::contains(pendingState.query, pendingState.searchIn);
+        pickerItems.push_back(saved ? "Remove saved search" : "Save current search");
+        pickerItems.push_back("Open saved searches");
+        pickerItems.push_back("Clear search");
+        launchPicker(ScreenState::SEARCH_OPTIONS_PICKER,
+                     1 + static_cast<int>(pendingState.searchIn % 4));
       } else if (overlayRowIndex == FR_CLEAR_TEXT) {
+        pendingState.query[0] = '\0';
         pendingState.textQuery[0] = '\0';
+        pendingState.searchIn = 0;
       } else if (overlayRowIndex == FR_SORT) {
         switch (pendingState.sortMode) {
           case SortMode::ALPHABETIC: pendingState.sortMode = SortMode::AUTHOR; break;
@@ -1180,7 +1180,19 @@ void Ao3LibraryActivity::loop() {
   }
 
   // --- STATE: PICKERS ---
-  else if (screenState == ScreenState::FANDOM_PICKER || screenState == ScreenState::RELATIONSHIP_PICKER) {
+  else if (screenState == ScreenState::FANDOM_PICKER || screenState == ScreenState::RELATIONSHIP_PICKER ||
+           screenState == ScreenState::SEARCH_OPTIONS_PICKER || screenState == ScreenState::SAVED_SEARCH_PICKER) {
+    // Check Back before the generic swipe decoder. Button::Back also carries
+    // the left-edge inward gesture; checking it first prevents wasSwipe() from
+    // consuming that gesture as an ordinary horizontal swipe.
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+      closeRouting();
+      pickerRowItems.clear();
+      screenState = ScreenState::FILTER_PANEL;
+      requestUpdate(true);
+      return;
+    }
+
     // 1. Route touch tap via FreeInkApp
     const auto route = routeTouch(mappedInput);
     if (route.routed && app.invalidated()) {
@@ -1203,16 +1215,7 @@ void Ao3LibraryActivity::loop() {
       return;
     }
 
-    // 3. Back button (also triggered by touch left-to-right edge swipe gesture)
-    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-      closeRouting();
-      pickerRowItems.clear();
-      screenState = ScreenState::FILTER_PANEL;
-      requestUpdate(true);
-      return;
-    }
-
-    // 4. Physical button navigation using ButtonNavigator and ListNav
+    // 3. Physical button navigation using ButtonNavigator and ListNav
     const int total = static_cast<int>(pickerItems.size());
     if (total > 0) {
       buttonNavigator.onNextPress([this, total] {
@@ -1262,13 +1265,14 @@ void Ao3LibraryActivity::loop() {
       return;
     }
 
-    // Up/Down/Left/Right all cycle between the 2 entries
+    // Up/Down/Left/Right cycle between Index and Settings. AO3 Repository is
+    // intentionally available from Home, not duplicated in this panel.
     auto cycleNext = [this] {
-      managePanelRowIndex = (managePanelRowIndex + 1) % 3;
+      managePanelRowIndex = (managePanelRowIndex + 1) % 2;
       requestUpdate(true);
     };
     auto cyclePrev = [this] {
-      managePanelRowIndex = (managePanelRowIndex + 1) % 3;
+      managePanelRowIndex = (managePanelRowIndex + 1) % 2;
       requestUpdate(true);
     };
 
@@ -1288,7 +1292,7 @@ void Ao3LibraryActivity::loop() {
     int tx = 0, ty = 0;
     if (mappedInput.wasScreenTapped(tx, ty)) {
       const auto& metrics = UITheme::getInstance().getMetrics();
-      const int panelH = 280;
+      const int panelH = 220;
       const int panelY = renderer.getScreenHeight() - panelH - metrics.buttonHintsHeight;
       
       if (ty < panelY) {
@@ -1303,9 +1307,6 @@ void Ao3LibraryActivity::loop() {
           executeManagePanel = true;
         } else if (ty >= firstRowY + 60 && ty <= firstRowY + 60 + 52) {
           managePanelRowIndex = 1;
-          executeManagePanel = true;
-        } else if (ty >= firstRowY + 120 && ty <= firstRowY + 120 + 52) {
-          managePanelRowIndex = 2;
           executeManagePanel = true;
         }
       }
@@ -1376,8 +1377,6 @@ void Ao3LibraryActivity::loop() {
           requestUpdate(true);
         };
         startActivityForResult(std::make_unique<Ao3LibrarySettingsActivity>(renderer, mappedInput), handler);
-      } else {
-        activityManager.goToAo3Library(0, Ao3LibraryMode::READ);
       }
       return;
     }
@@ -1389,7 +1388,8 @@ void Ao3LibraryActivity::loop() {
 // ---------------------------------------------------------------------------
 
 void Ao3LibraryActivity::render(RenderLock&& lock) {
-  if (screenState == ScreenState::FANDOM_PICKER || screenState == ScreenState::RELATIONSHIP_PICKER) {
+  if (screenState == ScreenState::FANDOM_PICKER || screenState == ScreenState::RELATIONSHIP_PICKER ||
+      screenState == ScreenState::SEARCH_OPTIONS_PICKER || screenState == ScreenState::SAVED_SEARCH_PICKER) {
     renderPicker();
     return;
   }
@@ -1458,7 +1458,12 @@ void Ao3LibraryActivity::renderLibrary(RenderLock& lock) {
     }
 
   if (indexState == IndexState::MISSING || (indexState == IndexState::OK && viewEntries.empty())) {
-    if (activeState.fandom[0] != '\0') {
+    const bool hasActiveFilter = activeState.fandom[0] != '\0' || activeState.relationship[0] != '\0' ||
+                                 activeState.relationshipNoneOnly || activeState.titleInitials != 0 ||
+                                 activeState.authorInitials != 0 || activeState.query[0] != '\0' ||
+                                 (activeState.statusMask & kReadingAll) != kReadingAll ||
+                                 (activeState.publicationMask & kAo3All) != kAo3All;
+    if (hasActiveFilter) {
       renderer.drawCenteredText(UI_10_FONT_ID, renderer.getScreenHeight() / 2 - 12, "No matches for current filter.");
     } else {
       renderer.drawCenteredText(UI_10_FONT_ID, renderer.getScreenHeight() / 2 - 12, "No AO3 books indexed yet.");
@@ -1539,7 +1544,7 @@ void Ao3LibraryActivity::renderManagePanel() {
   const auto& metrics    = UITheme::getInstance().getMetrics();
 
   // Panel dimensions: 216px tall, anchored to bottom above the hints bar
-  const int panelH     = 280;
+  const int panelH     = 220;
   const int panelY     = screenHeight - panelH - metrics.buttonHintsHeight;
   const int margin     = 20;
   const int rowHeight  = 52;
@@ -1556,15 +1561,14 @@ void Ao3LibraryActivity::renderManagePanel() {
   renderer.drawText(UI_12_FONT_ID, margin + 12, panelY + 22, "Manage AO3 Library", true, EpdFontFamily::BOLD);
 
   // Row definitions
-  const char* rowLabels[3] = { "Index New Books", "Settings", "AO3 Repository" };
-  const char* rowDescs[3]  = {
+  const char* rowLabels[2] = { "Index New Books", "Settings" };
+  const char* rowDescs[2]  = {
     "Scan AO3 folder & find unindexed epubs",
-    "Set AO3 folder & Filter mode",
-    "Fics in the AO3 Repository"
+    "Set AO3 folder & Filter mode"
   };
 
   const int firstRowY = panelY + 62;
-  for (int i = 0; i < 3; i++) {
+  for (int i = 0; i < 2; i++) {
     const int rowY     = firstRowY + i * (rowHeight + rowGap);
     const bool sel     = (managePanelRowIndex == i);
 
@@ -1682,7 +1686,15 @@ void Ao3LibraryActivity::renderFilterOverlay() {
   }
   std::string relVal = pendingState.relationshipNoneOnly ? "None" : truncated(pendingState.relationship);
   std::string fandomVal = truncated(pendingState.fandom);
-  std::string textVal = pendingState.textQuery[0] ? truncated(pendingState.textQuery) : "";
+  static const char* kScopeNames[] = {"All", "Title", "Author", "Series"};
+  std::string searchDisplay;
+  if (pendingState.query[0]) {
+    searchDisplay = "[";
+    searchDisplay += kScopeNames[pendingState.searchIn % 4];
+    searchDisplay += "] ";
+    searchDisplay += pendingState.query;
+  }
+  std::string textVal = searchDisplay.empty() ? "" : truncated(searchDisplay.c_str());
 
   const int nameLine = renderer.getLineHeight(UI_12_FONT_ID);
   const int smallLine = renderer.getLineHeight(SMALL_FONT_ID);
@@ -1721,7 +1733,7 @@ void Ao3LibraryActivity::renderFilterOverlay() {
       case FR_CLEAR_AUTHOR: label = "Clear"; break;
       case FR_STATUS: label = "Status"; value = statusBuf; break;
       case FR_CLEAR_STATUS: label = "Clear"; break;
-      case FR_TEXT: label = "Text or tag"; value = textVal.c_str(); break;
+      case FR_TEXT: label = "Search"; value = textVal.c_str(); break;
       case FR_CLEAR_TEXT: label = "Clear"; break;
       case FR_SORT: label = "Sort by"; value = sortLabel; break;
       case FR_ORDER: label = "Order"; value = pendingState.ascending ? "Ascending" : "Descending"; break;
@@ -1851,7 +1863,10 @@ void Ao3LibraryActivity::renderStatusTicks() {
 
 void Ao3LibraryActivity::renderPicker() {
   const auto& metrics = UITheme::getInstance().getMetrics();
-  const char* title = (screenState == ScreenState::FANDOM_PICKER) ? "Select Fandom" : "Select Relationship";
+  const char* title = "Select Relationship";
+  if (screenState == ScreenState::FANDOM_PICKER) title = "Select Fandom";
+  else if (screenState == ScreenState::SEARCH_OPTIONS_PICKER) title = "Library Search";
+  else if (screenState == ScreenState::SAVED_SEARCH_PICKER) title = "Saved Searches";
 
   renderer.clearScreen();
   GUI.drawHeader(renderer, Rect{0, metrics.topPadding, renderer.getScreenWidth(), metrics.headerHeight}, title);
@@ -2117,6 +2132,8 @@ void Ao3LibraryActivity::loadSortFilterState() {
   activeState.publicationMask = kAo3All;
   activeState.combine = CombineMode::ALL;
   activeState.textQuery[0] = '\0';
+  activeState.query[0] = '\0';
+  activeState.searchIn = 0;
 
   const char* path = libraryMode_ == Ao3LibraryMode::BOOKMARKS ? Ao3Paths::BOOKMARKS_SORT_STATE
                       : libraryMode_ == Ao3LibraryMode::READ ? Ao3Paths::READ_SORT_STATE
@@ -2151,12 +2168,17 @@ void Ao3LibraryActivity::loadSortFilterState() {
   }
   activeState.combine = CombineMode::ALL;
   char loadedQuery[32];
-  strncpy(loadedQuery, doc["textQuery"] | "", 31);
+  const char* persistedQuery = doc["query"] | "";
+  if (!persistedQuery || persistedQuery[0] == '\0') persistedQuery = doc["textQuery"] | "";
+  strncpy(loadedQuery, persistedQuery, 31);
   loadedQuery[31] = '\0';
-  strncpy(activeState.textQuery, loadedQuery, 31);
+  strncpy(activeState.query, loadedQuery, 31);
+  activeState.query[31] = '\0';
+  sanitizeTextQuery(activeState.query, sizeof(activeState.query));
+  activeState.searchIn = static_cast<uint8_t>((doc["searchIn"] | 0) % 4);
+  strncpy(activeState.textQuery, activeState.query, 31);
   activeState.textQuery[31] = '\0';
-  sanitizeTextQuery(activeState.textQuery, sizeof(activeState.textQuery));
-  const bool queryChanged = strcmp(loadedQuery, activeState.textQuery) != 0;
+  const bool queryChanged = strcmp(loadedQuery, activeState.query) != 0 || doc["query"].isNull();
 
   if (activeState.sortMode > SortMode::AUTHOR)
     activeState.sortMode = SortMode::ALPHABETIC;
@@ -2201,7 +2223,9 @@ void Ao3LibraryActivity::saveSortFilterState() const {
   doc["statusMask"] = static_cast<uint8_t>(activeState.statusMask | kSavedMaskMark | kSavedStatusV2);
   doc["publicationMask"] = static_cast<uint8_t>(activeState.publicationMask | kSavedMaskMark);
   doc["combine"] = static_cast<uint8_t>(activeState.combine);
-  doc["textQuery"] = activeState.textQuery;
+  doc["query"] = activeState.query;
+  doc["searchIn"] = activeState.searchIn % 4;
+  doc["textQuery"] = activeState.query;  // backward compatibility with the pre-1.7 mod
   doc["filterMode"]           = static_cast<uint8_t>(filterMode);
   if (filterMode == FilterMode::FOLDER_TREE) {
     doc["folderTreeFandom"]       = folderTreeFandom;
@@ -2278,12 +2302,32 @@ void Ao3LibraryActivity::resortViewEntries() {
 // ---------------------------------------------------------------------------
 
 void Ao3LibraryActivity::commitPendingFilters() {
+  strncpy(pendingState.textQuery, pendingState.query, sizeof(pendingState.textQuery) - 1);
+  pendingState.textQuery[sizeof(pendingState.textQuery) - 1] = '\0';
   SortFilterState previous = activeState;
   activeState = pendingState;
   screenState = ScreenState::LIBRARY;
   saveSortFilterState();
   applyStateChange(previous, activeState);
   requestUpdate(true);
+}
+
+void Ao3LibraryActivity::openSearchKeyboard() {
+  startActivityForResult(
+      std::make_unique<KeyboardEntryActivity>(renderer, mappedInput, "AO3 Library Search", pendingState.query, 31),
+      [this](const ActivityResult& res) {
+        if (!res.isCancelled) {
+          if (const auto* typed = std::get_if<KeyboardResult>(&res.data)) {
+            strncpy(pendingState.query, typed->text.c_str(), sizeof(pendingState.query) - 1);
+            pendingState.query[sizeof(pendingState.query) - 1] = '\0';
+            sanitizeTextQuery(pendingState.query, sizeof(pendingState.query));
+            strncpy(pendingState.textQuery, pendingState.query, sizeof(pendingState.textQuery) - 1);
+            pendingState.textQuery[sizeof(pendingState.textQuery) - 1] = '\0';
+          }
+        }
+        screenState = ScreenState::FILTER_PANEL;
+        requestUpdate(true);
+      });
 }
 
 void Ao3LibraryActivity::clearFandomFilter() {
@@ -2301,7 +2345,9 @@ void Ao3LibraryActivity::clearAllFilters() {
   pendingState.statusMask = kReadingAll;
   pendingState.publicationMask = kAo3All;
   pendingState.combine = CombineMode::ALL;
+  pendingState.query[0] = '\0';
   pendingState.textQuery[0] = '\0';
+  pendingState.searchIn = 0;
 }
 
 bool Ao3LibraryActivity::passesFilter(const ViewEntry& v, const FilterHashes& h) const {
@@ -2344,52 +2390,20 @@ void Ao3LibraryActivity::rebuildViewEntries() {
   viewEntries.clear();
   const char* indexPath = activeIndexPath();
 
-  SearchToken tokens[8];
-  const int tokenCount = parseSearchTokens(activeState.textQuery, tokens, 8);
-  const bool hasInclude = hasSearchToken(tokens, tokenCount, false);
-  const bool hasExclude = hasSearchToken(tokens, tokenCount, true);
-  const bool wantText = hasInclude || hasExclude;
+  ao3search::Query searchQuery;
+  searchQuery.parse(activeState.query);
+  const bool wantText = !searchQuery.empty();
+  const uint8_t searchScope = static_cast<uint8_t>(activeState.searchIn % 4);
+  uint8_t searchFields = ao3search::kFieldAll;
+  if (searchScope == 1) searchFields = ao3search::kFieldTitle;
+  else if (searchScope == 2) searchFields = ao3search::kFieldAuthor;
+  else if (searchScope == 3) searchFields = ao3search::kFieldSeries;
 
-  struct TagFlag {
-    uint32_t hash;
-    bool positive;
-    bool excluded;
-  };
-  struct TagScan {
-    const SearchToken* tokens;
-    int count;
-    std::vector<TagFlag>* rows;
-  };
-  std::vector<TagFlag> tagRows;
-  if (wantText) {
-    if (!Storage.exists(Ao3Librarian::kTagSearchPath)) Ao3Librarian::rebuildTagSearch();
-    TagScan scan{tokens, tokenCount, &tagRows};
-    Ao3Librarian::scanTagSearch(
-        [](uint32_t hash, const char* text, size_t textLen, void* raw) {
-          auto* ctx = static_cast<TagScan*>(raw);
-          const bool positive = anyTokenIn(text, textLen, ctx->tokens, ctx->count, false);
-          const bool excluded = anyTokenIn(text, textLen, ctx->tokens, ctx->count, true);
-          for (TagFlag& row : *ctx->rows) {
-            if (row.hash == hash) {
-              row.positive = positive;
-              row.excluded = excluded;
-              return;
-            }
-          }
-          if (positive || excluded) ctx->rows->push_back(TagFlag{hash, positive, excluded});
-        },
-        &scan);
-  }
-  std::vector<uint32_t> tagPositive;
-  std::vector<uint32_t> tagExcluded;
-  tagPositive.reserve(tagRows.size());
-  tagExcluded.reserve(tagRows.size());
-  for (const TagFlag& row : tagRows) {
-    if (row.positive) tagPositive.push_back(row.hash);
-    if (row.excluded) tagExcluded.push_back(row.hash);
-  }
-  std::sort(tagPositive.begin(), tagPositive.end());
-  std::sort(tagExcluded.begin(), tagExcluded.end());
+  // TSV is searched only for the native All scope. collectHits() streams the
+  // file once with a fixed ~1 KB work buffer, even when a Windows row contains
+  // hundreds of complete dc:subject values.
+  ao3text::HitVector tagHits;
+  if (wantText && searchScope == 0) ao3text::collectHits(searchQuery, tagHits);
 
   if (!Storage.exists(indexPath)) {
     indexState = IndexState::MISSING;
@@ -2483,11 +2497,9 @@ void Ao3LibraryActivity::rebuildViewEntries() {
       continue;
     }
     if (wantText) {
-      const bool positive = !hasInclude || compactTextMatch(rec, tokens, tokenCount, false) ||
-                            std::binary_search(tagPositive.begin(), tagPositive.end(), rec.cacheHash);
-      const bool excluded = (hasExclude && compactTextMatch(rec, tokens, tokenCount, true)) ||
-                            std::binary_search(tagExcluded.begin(), tagExcluded.end(), rec.cacheHash);
-      if (!positive || excluded) {
+      uint8_t found = ao3search::recordFoundMask(searchQuery, rec, searchFields);
+      if (searchScope == 0) found = static_cast<uint8_t>(found | ao3text::maskFor(tagHits, rec.cacheHash));
+      if (!searchQuery.satisfiedBy(found)) {
         yield();
         continue;
       }
@@ -2746,7 +2758,7 @@ void Ao3LibraryActivity::confirmPickerSelection(int selectedIndex) {
       }
     }
     overlayRowIndex = (pendingState.fandom[0] != '\0') ? FR_REL : FR_TITLE;
-  } else { // RELATIONSHIP_PICKER
+  } else if (screenState == ScreenState::RELATIONSHIP_PICKER) {
     if (selectedIndex == 0) {
       pendingState.relationship[0] = '\0';
       pendingState.relationshipNoneOnly = false;
@@ -2763,6 +2775,43 @@ void Ao3LibraryActivity::confirmPickerSelection(int selectedIndex) {
         folderTreeRelationship = pickerItems[selectedIndex];
     }
     overlayRowIndex = FR_TITLE;
+  } else if (screenState == ScreenState::SEARCH_OPTIONS_PICKER) {
+    if (selectedIndex == 0) {
+      closeRouting();
+      pickerRowItems.clear();
+      screenState = ScreenState::FILTER_PANEL;
+      openSearchKeyboard();
+      return;
+    }
+    if (selectedIndex >= 1 && selectedIndex <= 4) {
+      pendingState.searchIn = static_cast<uint8_t>(selectedIndex - 1);
+    } else if (selectedIndex == 5 && pendingState.query[0] != '\0') {
+      Ao3SavedSearchStore::toggle(pendingState.query, pendingState.searchIn);
+    } else if (selectedIndex == 6) {
+      const auto& saved = Ao3SavedSearchStore::entries();
+      if (!saved.empty()) {
+        pickerItems.clear();
+        pickerItems.reserve(saved.size());
+        for (const auto& entry : saved) pickerItems.push_back(Ao3SavedSearchStore::formatLabel(entry));
+        launchPicker(ScreenState::SAVED_SEARCH_PICKER, 0);
+        return;
+      }
+    } else if (selectedIndex == 7) {
+      pendingState.query[0] = '\0';
+      pendingState.textQuery[0] = '\0';
+      pendingState.searchIn = 0;
+    }
+    overlayRowIndex = FR_TEXT;
+  } else if (screenState == ScreenState::SAVED_SEARCH_PICKER) {
+    const auto& saved = Ao3SavedSearchStore::entries();
+    if (selectedIndex >= 0 && static_cast<size_t>(selectedIndex) < saved.size()) {
+      strncpy(pendingState.query, saved[selectedIndex].query, sizeof(pendingState.query) - 1);
+      pendingState.query[sizeof(pendingState.query) - 1] = '\0';
+      strncpy(pendingState.textQuery, pendingState.query, sizeof(pendingState.textQuery) - 1);
+      pendingState.textQuery[sizeof(pendingState.textQuery) - 1] = '\0';
+      pendingState.searchIn = static_cast<uint8_t>(saved[selectedIndex].scope % 4);
+    }
+    overlayRowIndex = FR_TEXT;
   }
   closeRouting();
   pickerRowItems.clear();

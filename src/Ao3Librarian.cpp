@@ -3,6 +3,8 @@
 #include "Ao3LibraryQuery.h"
 #include "BookStatus.h"
 #include "activities/Ao3ArchiveHelper.h"
+#include "util/Ao3SearchText.h"
+#include "util/Ao3TagExtractor.h"
 #include <memory>
 #include <Epub.h>
 #include <HalStorage.h>
@@ -13,8 +15,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <new>
 
 namespace {
+
+std::vector<uint32_t> gTagSearchHashes;
+bool gTagSearchBatchActive = false;
 
 uint16_t indexCapacity(const char* indexPath) {
   (void)indexPath;
@@ -707,6 +713,33 @@ void extractTagsFromAnchor(const char* anchor) {
   }
 };
 
+class TagExtractorSink final : public Print {
+ public:
+  explicit TagExtractorSink(ao3text::TagExtractor& extractor) : extractor_(extractor) {}
+  using Print::write;
+  size_t write(uint8_t b) override { return extractor_.feed(&b, 1) ? 1 : 0; }
+  size_t write(const uint8_t* data, size_t len) override {
+    return extractor_.feed(data, len) ? len : 0;
+  }
+
+ private:
+  ao3text::TagExtractor& extractor_;
+};
+
+// Reads only the first few preface candidates and caps every page scan. This is
+// intentionally performed only for a book without an existing TSV row.
+bool extractAdditionalTagText(const Epub& epub, ao3text::TagExtractor& extractor) {
+  const int count = std::min(3, epub.getSpineItemsCount());
+  for (int i = 0; i < count; ++i) {
+    if (i != 0) extractor.startPage();
+    TagExtractorSink sink(extractor);
+    epub.readItemContentsToStream(epub.getSpineItem(i).href, sink, 2048, true);
+    extractor.finish();
+    yield();
+  }
+  return extractor.hasText();
+}
+
 } // namespace
 
 bool Ao3Librarian::scrape(const Epub& epub, bool force) {
@@ -815,7 +848,7 @@ bool Ao3Librarian::scrape(const Epub& epub, bool force) {
         const char* dest = Ao3Paths::indexPathFor(epub.getPath());
         if (!writeIndexRecord(rec, dest)) return false;
     }
-    appendTagSearch(rec.cacheHash, meta->tags);
+    appendTagSearch(epub, rec.cacheHash, meta->tags);
 
     return true;
   }
@@ -1627,13 +1660,57 @@ bool readTags(uint32_t hash, char tags[4][16]) {
 
 const char* Ao3Librarian::kTagSearchPath = "/.crosspoint/ao3_tag_text.tsv";
 
-void Ao3Librarian::appendTagSearch(uint32_t hash, const char tags[4][16]) {
-    if (!Storage.exists(kTagSearchPath)) return;
-    HalFile out = Storage.open(kTagSearchPath, O_RDWR);
-    if (!out) return;
-    out.seek(out.size());
-    writeTagLine(out, hash, tags);
-    out.close();
+void Ao3Librarian::beginTagSearchBatch() {
+    if (gTagSearchBatchActive) return;
+    gTagSearchHashes.clear();
+    ao3text::loadHashes(gTagSearchHashes);
+    gTagSearchBatchActive = true;
+}
+
+void Ao3Librarian::endTagSearchBatch() {
+    gTagSearchBatchActive = false;
+    std::vector<uint32_t>().swap(gTagSearchHashes);
+}
+
+void Ao3Librarian::appendTagSearch(const Epub& epub, uint32_t hash, const char tags[4][16]) {
+    std::vector<uint32_t> oneShotHashes;
+    const std::vector<uint32_t>* hashes = &gTagSearchHashes;
+    if (!gTagSearchBatchActive) {
+        ao3text::loadHashes(oneShotHashes);
+        hashes = &oneShotHashes;
+    }
+    if (std::binary_search(hashes->begin(), hashes->end(), hash)) {
+        // The existing row may contain all dc:subject values from the Windows
+        // indexer. Never supersede it with a shorter reader-generated row.
+        return;
+    }
+
+    auto extractor = std::unique_ptr<ao3text::TagExtractor>(new (std::nothrow) ao3text::TagExtractor());
+    const char* text = nullptr;
+    if (extractor && extractAdditionalTagText(epub, *extractor)) text = extractor->text();
+
+    char compact[128] = {};
+    if (!text || text[0] == '\0') {
+        size_t used = 0;
+        for (int t = 0; t < 4; ++t) {
+            if (tags[t][0] == '\0') continue;
+            if (used != 0 && used + 2 < sizeof(compact)) {
+                compact[used++] = ';';
+                compact[used++] = ' ';
+            }
+            for (int c = 0; c < 15 && tags[t][c] != '\0' && used + 1 < sizeof(compact); ++c) {
+                compact[used++] = tags[t][c];
+            }
+        }
+        compact[used] = '\0';
+        text = compact;
+    }
+
+    if (!ao3text::appendLine(hash, epub.getPath().c_str(), text)) return;
+    if (gTagSearchBatchActive) {
+        const auto at = std::lower_bound(gTagSearchHashes.begin(), gTagSearchHashes.end(), hash);
+        gTagSearchHashes.insert(at, hash);
+    }
 }
 
 bool Ao3Librarian::rebuildTagSearch() {
@@ -1666,6 +1743,7 @@ bool Ao3Librarian::rebuildTagSearch() {
 
     if (!collectLive("/.crosspoint/ao3_library_index.bin")) return false;
     if (!collectLive(Ao3Paths::BOOKMARKS_INDEX)) return false;
+    if (!collectLive(Ao3Paths::READ_INDEX)) return false;
     std::sort(live.begin(), live.end());
     live.erase(std::unique(live.begin(), live.end()), live.end());
 
@@ -1678,15 +1756,16 @@ bool Ao3Librarian::rebuildTagSearch() {
     if (Storage.exists(kTagSearchPath)) {
         HalFile in;
         if (Storage.openFileForRead("AO3L", kTagSearchPath, in)) {
-            char chunk[128];
-            char line[kTagLineMax + 2];
-            int len = 0;
-            bool skip = false;
+            char chunk[512];
+            char prefix[9];
+            uint8_t prefixLen = 0;
             uint32_t offset = 0;
             uint32_t lineStart = 0;
             auto consider = [&]() {
-                if (!skip && len > 0) {
-                    line[len] = '\0';
+                if (prefixLen == sizeof(prefix)) {
+                    char line[10];
+                    memcpy(line, prefix, sizeof(prefix));
+                    line[9] = '\0';
                     uint32_t hash = 0;
                     const char* text = nullptr;
                     size_t textLen = 0;
@@ -1695,8 +1774,7 @@ bool Ao3Librarian::rebuildTagSearch() {
                         if (it != live.end() && *it == hash) lastAt[static_cast<size_t>(it - live.begin())] = lineStart;
                     }
                 }
-                len = 0;
-                skip = false;
+                prefixLen = 0;
             };
             int n = 0;
             while ((n = in.read(reinterpret_cast<uint8_t*>(chunk), sizeof(chunk))) > 0) {
@@ -1707,10 +1785,7 @@ bool Ao3Librarian::rebuildTagSearch() {
                         offset++;
                         lineStart = offset;
                     } else {
-                        if (ch != '\r') {
-                            if (len < static_cast<int>(kTagLineMax)) line[len++] = ch;
-                            else skip = true;
-                        }
+                        if (ch != '\r' && prefixLen < sizeof(prefix)) prefix[prefixLen++] = ch;
                         offset++;
                     }
                 }
@@ -1726,21 +1801,27 @@ bool Ao3Librarian::rebuildTagSearch() {
             }
             std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return lastAt[a] < lastAt[b]; });
             if (Storage.openFileForRead("AO3L", kTagSearchPath, in)) {
-                char line[kTagLineMax + 2];
+                uint8_t copy[512];
                 for (uint32_t index : order) {
                     if (!in.seek(lastAt[index])) continue;
+                    bool ended = false;
+                    bool wrote = false;
                     int n = 0;
-                    bool skip = false;
-                    char byte = 0;
-                    while (in.read(reinterpret_cast<uint8_t*>(&byte), 1) == 1 && byte != '\n') {
-                        if (byte == '\r') continue;
-                        if (n < static_cast<int>(kTagLineMax)) line[n++] = byte;
-                        else skip = true;
+                    while (!ended && (n = in.read(copy, sizeof(copy))) > 0) {
+                        int take = n;
+                        for (int i = 0; i < n; ++i) {
+                            if (copy[i] == '\n') {
+                                take = i + 1;
+                                ended = true;
+                                break;
+                            }
+                        }
+                        if (take > 0) {
+                            out.write(copy, static_cast<size_t>(take));
+                            wrote = true;
+                        }
                     }
-                    if (!skip && n > 0) {
-                        line[n++] = '\n';
-                        out.write(reinterpret_cast<uint8_t*>(line), n);
-                    }
+                    if (wrote && !ended) out.write(reinterpret_cast<const uint8_t*>("\n"), 1);
                     yield();
                 }
                 in.close();
@@ -1755,8 +1836,19 @@ bool Ao3Librarian::rebuildTagSearch() {
         yield();
     }
     out.close();
-    Storage.remove(kTagSearchPath);
-    if (!Storage.rename(tmpPath, kTagSearchPath)) return false;
+    const char* backupPath = "/.crosspoint/ao3_tag_text.tsv.bak";
+    Storage.remove(backupPath);
+    const bool hadOriginal = Storage.exists(kTagSearchPath);
+    if (hadOriginal && !Storage.rename(kTagSearchPath, backupPath)) {
+        Storage.remove(tmpPath);
+        return false;
+    }
+    if (!Storage.rename(tmpPath, kTagSearchPath)) {
+        if (hadOriginal) Storage.rename(backupPath, kTagSearchPath);
+        Storage.remove(tmpPath);
+        return false;
+    }
+    Storage.remove(backupPath);
     return true;
 }
 

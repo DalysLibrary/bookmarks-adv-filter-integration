@@ -51,7 +51,7 @@ bool parseLine(const char* line, uint32_t& hash, const char** rest) {
   return true;
 }
 
-void resolveHits(std::vector<Hit>& hits) {
+void resolveHits(HitVector& hits) {
   std::sort(hits.begin(), hits.end(), [](const Hit& a, const Hit& b) {
     return a.hash != b.hash ? a.hash < b.hash : a.seq < b.seq;
   });
@@ -63,7 +63,7 @@ void resolveHits(std::vector<Hit>& hits) {
   hits.resize(out);
 }
 
-uint8_t maskFor(const std::vector<Hit>& hits, uint32_t hash) {
+uint8_t maskFor(const HitVector& hits, uint32_t hash) {
   const auto it = std::lower_bound(hits.begin(), hits.end(), hash,
                                    [](const Hit& h, uint32_t v) { return h.hash < v; });
   return (it != hits.end() && it->hash == hash) ? it->mask : 0;
